@@ -144,6 +144,7 @@ Individual cost metrics can also be referenced directly:
 | `$cship.cost.total_api_duration` (alias: `total_api_duration_ms`) | Total API time, human-readable |
 | `$cship.cost.total_lines_added` | Lines added this session |
 | `$cship.cost.total_lines_removed` | Lines removed this session |
+| `$cship.cost.turn_delta` | Cost accrued since the current turn started (see below) |
 
 Each sub-field has its own `[cship.cost.<name>]` section with the same fields as the parent (`style`, `symbol`, `format`, `warn_threshold`, `warn_style`, `critical_threshold`, `critical_style`, `disabled`).
 
@@ -158,6 +159,22 @@ warn_style = "yellow"
 [cship.cost.total_duration]
 warn_threshold = 30000.0   # 30s, compared in raw ms
 warn_style = "yellow"
+```
+
+#### `turn_delta` — cost since the current turn started
+
+`$cship.cost.turn_delta` shows `$0.00` at the start of each new prompt and climbs as that turn's tool calls (and any subagent work) accrue cost — a live running total for the in-progress turn, not a settled receipt for a finished one. It answers "was the thing I just did expensive," the direct real-time feedback loop for building intuition about which techniques cost more.
+
+Turn boundaries are detected via `prompt_id`, a per-render field that stays the same across every render within one user prompt and changes once the next prompt is submitted. This isn't officially documented behavior — it was confirmed empirically by comparing two live renders mid-turn (identical `prompt_id`, increasing `cost.total_cost_usd`) — so treat it as a heuristic that could break if Claude Code's stdin schema changes. A small per-session checkpoint file (alongside the other module caches, keyed off `transcript_path`) stores the `total_cost_usd` observed at the start of the current `prompt_id`.
+
+Uses the parent `[cship.cost]` section's `currency_symbol` and `conversion_rate` — there's no separate currency config for this sub-field.
+
+```toml
+[cship.cost.turn_delta]
+warn_threshold     = 0.10
+warn_style         = "yellow"
+critical_threshold = 0.50
+critical_style     = "bold red"
 ```
 
 ---

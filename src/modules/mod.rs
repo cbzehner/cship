@@ -25,6 +25,7 @@ pub const ALL_NATIVE_MODULES: &[&str] = &[
     "cship.cost.total_api_duration",
     "cship.cost.total_lines_added",
     "cship.cost.total_lines_removed",
+    "cship.cost.turn_delta",
     "cship.context_bar",
     "cship.context_window.used_percentage",
     "cship.context_window.remaining_percentage",
@@ -83,6 +84,7 @@ pub fn render_module(
         }
         "cship.cost.total_lines_added" => cost::render_total_lines_added(ctx, cfg),
         "cship.cost.total_lines_removed" => cost::render_total_lines_removed(ctx, cfg),
+        "cship.cost.turn_delta" => cost::render_turn_delta(ctx, cfg),
         // Context bar — progress bar with threshold styling
         "cship.context_bar" => context_bar::render(ctx, cfg),
         // Context window sub-fields

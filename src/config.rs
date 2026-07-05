@@ -72,6 +72,13 @@ pub struct CostConfig {
     pub total_api_duration_ms: Option<SubfieldConfig>,
     pub total_lines_added: Option<SubfieldConfig>,
     pub total_lines_removed: Option<SubfieldConfig>,
+    /// `[cship.cost.turn_delta]` — cost accrued since the current turn started
+    /// (detected via `prompt_id`, not a transcript scan). Resets to `0.00` the
+    /// moment a new prompt is submitted, then climbs as the turn's tool calls and
+    /// subagent work accrue cost — a live running total for the in-progress turn,
+    /// not a settled receipt for a completed one. Uses the same `currency_symbol`
+    /// and `conversion_rate` as the parent `[cship.cost]` section.
+    pub turn_delta: Option<SubfieldConfig>,
 }
 
 /// Unified configuration for individual sub-field modules
