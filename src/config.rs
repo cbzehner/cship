@@ -23,6 +23,7 @@ pub struct CshipConfig {
     pub peak_usage: Option<PeakUsageConfig>,
     pub starship_prompt: Option<StarshipPromptConfig>,
     pub account: Option<AccountConfig>,
+    pub cache_freshness: Option<CacheFreshnessConfig>,
 }
 
 /// Per-module config fields shared by all native CShip modules.
@@ -376,6 +377,47 @@ pub struct PeakUsageConfig {
     /// End of peak window in US Pacific time, exclusive (0–24). Default: 17.
     /// Use 24 to mean "through end of day" (e.g., `start_hour = 0, end_hour = 24` = all day).
     pub end_hour: Option<u32>,
+}
+
+/// Configuration for `[cship.cache_freshness]` — approximates whether Anthropic's
+/// ephemeral prompt cache is still warm, based on time since the transcript file
+/// was last written to.
+///
+/// Reuses the standard warn/critical threshold mechanism (`ansi::resolve_threshold_style`)
+/// over elapsed seconds rather than a bespoke staged enum: freshness is monotonic
+/// (elapsed time only increases), unlike `{pace}`'s signed magnitude, so the existing
+/// ascending-threshold model fits directly.
+#[derive(Debug, Deserialize, Default)]
+pub struct CacheFreshnessConfig {
+    pub disabled: Option<bool>,
+    /// Style while fresh (elapsed < `warn_threshold`). Default: "green".
+    pub style: Option<String>,
+    /// Seconds elapsed since the transcript was last written at which the "aging"
+    /// state begins — the actionable window where sending a message would still
+    /// refresh the cache before it expires. Default: 80% of `critical_threshold`.
+    pub warn_threshold: Option<f64>,
+    /// Style while aging. Default: "yellow".
+    pub warn_style: Option<String>,
+    /// Seconds elapsed at which the cache is assumed expired ("cold") — purely
+    /// informational past this point; nothing recovers a cache once it's cold; the
+    /// next message simply repays the cache-write cost regardless of timing.
+    /// Default: 3600 (1 hour) if `rate_limits` was present on stdin (implies a
+    /// Pro/Max subscription session, which Claude Code grants a 1-hour prompt-cache
+    /// TTL for the main conversation), else 300 (5 minutes, the metered/API-billing
+    /// and subagent default). This is a heuristic, not a certainty — set explicitly
+    /// to override it.
+    pub critical_threshold: Option<f64>,
+    /// Style while cold. Default: "dimmed".
+    pub critical_style: Option<String>,
+    /// Glyph while fresh. Default: "●".
+    pub fresh_symbol: Option<String>,
+    /// Glyph while aging. Default: "◐".
+    pub aging_symbol: Option<String>,
+    /// Glyph while cold. Default: "○".
+    pub cold_symbol: Option<String>,
+    /// Format string. Placeholders: `{symbol}` (stage glyph), `{elapsed}` (human
+    /// duration since last write, e.g. `"2m0s"`). Default: `"{symbol}{elapsed}"`.
+    pub format: Option<String>,
 }
 
 /// Configuration for `[cship.starship_prompt]` — renders full starship prompt as a token.
