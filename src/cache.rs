@@ -212,6 +212,48 @@ pub fn read_negative_marker(transcript_path: &Path) -> bool {
     now_epoch() < expires_at
 }
 
+// ── Turn-cost checkpoint ─────────────────────────────────────────────────────
+
+/// Per-turn cost checkpoint: the cumulative `total_cost_usd` observed at the
+/// start of the current turn (identified by `prompt_id`), so `cost::render_turn_delta`
+/// can report "cost so far this turn" as `current_total - cost_at_turn_start`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct TurnCostCheckpoint {
+    pub prompt_id: String,
+    pub cost_at_turn_start: f64,
+}
+
+/// Derive the cache file path for the turn-cost checkpoint.
+/// Example: `.../session.jsonl` → `.../cship/session-turn-cost`
+fn turn_cost_cache_path(transcript_path: &Path) -> Option<std::path::PathBuf> {
+    let dir = transcript_path.parent()?;
+    let stem = transcript_path.file_stem()?.to_str()?;
+    Some(dir.join("cship").join(format!("{stem}-turn-cost")))
+}
+
+/// Read the turn-cost checkpoint if one exists. Returns `None` on cache miss or
+/// any I/O/parse error — callers treat that identically to "no checkpoint yet".
+pub(crate) fn read_turn_cost_checkpoint(transcript_path: &Path) -> Option<TurnCostCheckpoint> {
+    let path = turn_cost_cache_path(transcript_path)?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Write the turn-cost checkpoint, creating the cache directory if needed.
+/// Silently no-ops on any I/O error — cache write failure must never surface
+/// to the user (this mirrors `write_passthrough`'s error-handling contract).
+pub(crate) fn write_turn_cost_checkpoint(transcript_path: &Path, checkpoint: &TurnCostCheckpoint) {
+    let Some(path) = turn_cost_cache_path(transcript_path) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string(checkpoint) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 /// Write a failure marker that expires in `cooldown_secs`.
 pub fn write_negative_marker(transcript_path: &Path, cooldown_secs: u64) {
     let Some(path) = negative_marker_path(transcript_path) else {
@@ -926,5 +968,51 @@ mod tests {
             "fingerprint mismatch should invalidate even with allow_stale"
         );
         drop(dir);
+    }
+
+    // ── Turn-cost checkpoint tests ───────────────────────────────────────────
+
+    #[test]
+    fn test_turn_cost_checkpoint_read_miss_returns_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("transcript.jsonl");
+        assert!(read_turn_cost_checkpoint(&transcript).is_none());
+    }
+
+    #[test]
+    fn test_turn_cost_checkpoint_roundtrips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("transcript.jsonl");
+        let checkpoint = TurnCostCheckpoint {
+            prompt_id: "prompt-a".to_string(),
+            cost_at_turn_start: 5.00,
+        };
+        write_turn_cost_checkpoint(&transcript, &checkpoint);
+        let read_back = read_turn_cost_checkpoint(&transcript).unwrap();
+        assert_eq!(read_back.prompt_id, "prompt-a");
+        assert!((read_back.cost_at_turn_start - 5.00).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_turn_cost_checkpoint_overwrite_replaces_prior_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("transcript.jsonl");
+        write_turn_cost_checkpoint(
+            &transcript,
+            &TurnCostCheckpoint {
+                prompt_id: "prompt-a".to_string(),
+                cost_at_turn_start: 5.00,
+            },
+        );
+        write_turn_cost_checkpoint(
+            &transcript,
+            &TurnCostCheckpoint {
+                prompt_id: "prompt-b".to_string(),
+                cost_at_turn_start: 5.14,
+            },
+        );
+        let read_back = read_turn_cost_checkpoint(&transcript).unwrap();
+        assert_eq!(read_back.prompt_id, "prompt-b");
+        assert!((read_back.cost_at_turn_start - 5.14).abs() < f64::EPSILON);
     }
 }
