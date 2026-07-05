@@ -213,24 +213,29 @@ pub fn render_turn_delta(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
     };
     let transcript_path = std::path::Path::new(transcript_path);
 
-    let checkpoint = crate::cache::read_turn_cost_checkpoint(transcript_path);
-    let cost_at_turn_start = match &checkpoint {
-        Some(c) if c.prompt_id == prompt_id => c.cost_at_turn_start,
-        _ => {
-            // New turn (or no checkpoint yet) — snapshot the current total as the
-            // new baseline so this turn's delta starts at zero.
-            crate::cache::write_turn_cost_checkpoint(
-                transcript_path,
-                &crate::cache::TurnCostCheckpoint {
-                    prompt_id: prompt_id.to_string(),
-                    cost_at_turn_start: total,
-                },
-            );
-            total
-        }
-    };
+    // Pass the current token totals through too, even though this render only
+    // uses the cost field — the checkpoint is shared with the token-delta
+    // sub-fields in context_window.rs, and all three must snapshot from the
+    // same values on whichever render hits the new-turn case first.
+    let current_input = ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_input_tokens)
+        .unwrap_or(0);
+    let current_output = ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_output_tokens)
+        .unwrap_or(0);
+    let checkpoint = crate::cache::resolve_turn_checkpoint(
+        transcript_path,
+        prompt_id,
+        total,
+        current_input,
+        current_output,
+    );
 
-    let delta = (total - cost_at_turn_start).max(0.0);
+    let delta = (total - checkpoint.cost_at_turn_start).max(0.0);
     let currency_symbol = cost_cfg
         .and_then(|c| c.currency_symbol.as_deref())
         .unwrap_or("$");

@@ -250,8 +250,24 @@ Displays detailed context window token counts. The parent token shows used/total
 | `$cship.context_window.current_usage_cache_creation_input_tokens` | Cache creation tokens |
 | `$cship.context_window.current_usage_cache_read_input_tokens` | Cache read tokens |
 | `$cship.context_window.used_tokens` | Token counts computed from `current_usage` (`input_tokens + cache_creation + cache_read`) and `context_window_size`. Percentage from the API's `used_percentage` field — may not equal `used/total × 100` as the API includes overhead (e.g. system prompt, tool schemas). Renders as e.g. `8%(79k/1000k)`. Returns nothing before first API call. |
+| `$cship.context_window.turn_input_tokens` | Input tokens accrued since the current turn started (see below) |
+| `$cship.context_window.turn_output_tokens` | Output tokens accrued since the current turn started (see below) |
 
 Each sub-field supports `style`, `symbol`, `format`, `warn_threshold`, `warn_style`, `critical_threshold`, `critical_style`, `disabled`, and `invert_threshold`.
+
+#### `turn_input_tokens` / `turn_output_tokens` — tokens since the current turn started
+
+Mirrors `[cship.cost.turn_delta]`'s turn-boundary detection (via `prompt_id`) so token counts and dollar cost can be correlated on the same turn — e.g. "that action cost $0.17 and used 1000 input / 100 output tokens." Both reset to `0` the moment a new prompt is submitted, and share the same per-session checkpoint file `[cship.cost.turn_delta]` uses (all three deltas — cost, input tokens, output tokens — must reset on the exact same turn boundary, so they're backed by one checkpoint, not three independent ones).
+
+```toml
+[cship.context_window.turn_input_tokens]
+warn_threshold = 5000
+warn_style     = "yellow"
+
+[cship.context_window.turn_output_tokens]
+warn_threshold = 2000
+warn_style     = "yellow"
+```
 
 **`invert_threshold`** — set to `true` for metrics where *low* is bad (e.g. `remaining_percentage`): the warning fires when value falls *below* the threshold.
 

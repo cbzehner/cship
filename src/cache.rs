@@ -212,38 +212,48 @@ pub fn read_negative_marker(transcript_path: &Path) -> bool {
     now_epoch() < expires_at
 }
 
-// ── Turn-cost checkpoint ─────────────────────────────────────────────────────
+// ── Turn checkpoint ──────────────────────────────────────────────────────────
 
-/// Per-turn cost checkpoint: the cumulative `total_cost_usd` observed at the
-/// start of the current turn (identified by `prompt_id`), so `cost::render_turn_delta`
-/// can report "cost so far this turn" as `current_total - cost_at_turn_start`.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct TurnCostCheckpoint {
+/// Per-turn baseline: the cumulative `total_cost_usd`, `total_input_tokens`, and
+/// `total_output_tokens` observed at the start of the current turn (identified by
+/// `prompt_id`). `cost::render_turn_delta` and
+/// `context_window::render_turn_input_tokens`/`render_turn_output_tokens` each
+/// subtract their own field from the current cumulative value to report
+/// "how much of this since the turn started."
+///
+/// One shared checkpoint (not one per caller) because all three deltas must reset
+/// on the exact same turn boundary — a separate file per metric risks one
+/// resetting a render before another does, if they were ever read on different
+/// cadences.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TurnCheckpoint {
     pub prompt_id: String,
     pub cost_at_turn_start: f64,
+    pub input_tokens_at_turn_start: u64,
+    pub output_tokens_at_turn_start: u64,
 }
 
-/// Derive the cache file path for the turn-cost checkpoint.
-/// Example: `.../session.jsonl` → `.../cship/session-turn-cost`
-fn turn_cost_cache_path(transcript_path: &Path) -> Option<std::path::PathBuf> {
+/// Derive the cache file path for the turn checkpoint.
+/// Example: `.../session.jsonl` → `.../cship/session-turn`
+fn turn_checkpoint_path(transcript_path: &Path) -> Option<std::path::PathBuf> {
     let dir = transcript_path.parent()?;
     let stem = transcript_path.file_stem()?.to_str()?;
-    Some(dir.join("cship").join(format!("{stem}-turn-cost")))
+    Some(dir.join("cship").join(format!("{stem}-turn")))
 }
 
-/// Read the turn-cost checkpoint if one exists. Returns `None` on cache miss or
-/// any I/O/parse error — callers treat that identically to "no checkpoint yet".
-pub(crate) fn read_turn_cost_checkpoint(transcript_path: &Path) -> Option<TurnCostCheckpoint> {
-    let path = turn_cost_cache_path(transcript_path)?;
+/// Read the turn checkpoint if one exists. Returns `None` on cache miss or any
+/// I/O/parse error — callers treat that identically to "no checkpoint yet".
+fn read_turn_checkpoint(transcript_path: &Path) -> Option<TurnCheckpoint> {
+    let path = turn_checkpoint_path(transcript_path)?;
     let raw = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-/// Write the turn-cost checkpoint, creating the cache directory if needed.
-/// Silently no-ops on any I/O error — cache write failure must never surface
-/// to the user (this mirrors `write_passthrough`'s error-handling contract).
-pub(crate) fn write_turn_cost_checkpoint(transcript_path: &Path, checkpoint: &TurnCostCheckpoint) {
-    let Some(path) = turn_cost_cache_path(transcript_path) else {
+/// Write the turn checkpoint, creating the cache directory if needed. Silently
+/// no-ops on any I/O error — cache write failure must never surface to the user
+/// (mirrors `write_passthrough`'s error-handling contract).
+fn write_turn_checkpoint(transcript_path: &Path, checkpoint: &TurnCheckpoint) {
+    let Some(path) = turn_checkpoint_path(transcript_path) else {
         return;
     };
     if let Some(dir) = path.parent() {
@@ -252,6 +262,40 @@ pub(crate) fn write_turn_cost_checkpoint(transcript_path: &Path, checkpoint: &Tu
     if let Ok(json) = serde_json::to_string(checkpoint) {
         let _ = std::fs::write(path, json);
     }
+}
+
+/// Resolve the baseline to diff against for "how much since this turn started."
+///
+/// If a checkpoint exists for `prompt_id`, returns it unchanged. Otherwise (new
+/// turn, or no checkpoint yet) snapshots the given current values as the new
+/// baseline, writes it, and returns that fresh checkpoint — so the first render
+/// of a new turn always computes a zero delta against itself.
+///
+/// Called identically by every turn-delta module (cost, input tokens, output
+/// tokens) with the SAME current values from the SAME render's `Context`, so
+/// whichever module's render happens to run first within one `cship` process
+/// invocation creates a checkpoint consistent with what the others expect —
+/// there's no cross-module ordering dependency or partial-write race.
+pub(crate) fn resolve_turn_checkpoint(
+    transcript_path: &Path,
+    prompt_id: &str,
+    current_cost: f64,
+    current_input_tokens: u64,
+    current_output_tokens: u64,
+) -> TurnCheckpoint {
+    if let Some(existing) = read_turn_checkpoint(transcript_path)
+        && existing.prompt_id == prompt_id
+    {
+        return existing;
+    }
+    let fresh = TurnCheckpoint {
+        prompt_id: prompt_id.to_string(),
+        cost_at_turn_start: current_cost,
+        input_tokens_at_turn_start: current_input_tokens,
+        output_tokens_at_turn_start: current_output_tokens,
+    };
+    write_turn_checkpoint(transcript_path, &fresh);
+    fresh
 }
 
 /// Write a failure marker that expires in `cooldown_secs`.
@@ -970,49 +1014,57 @@ mod tests {
         drop(dir);
     }
 
-    // ── Turn-cost checkpoint tests ───────────────────────────────────────────
+    // ── Turn checkpoint tests ─────────────────────────────────────────────────
 
     #[test]
-    fn test_turn_cost_checkpoint_read_miss_returns_none() {
+    fn test_resolve_turn_checkpoint_creates_fresh_baseline_on_first_call() {
         let dir = tempfile::tempdir().expect("tempdir");
         let transcript = dir.path().join("transcript.jsonl");
-        assert!(read_turn_cost_checkpoint(&transcript).is_none());
+        let checkpoint = resolve_turn_checkpoint(&transcript, "prompt-a", 5.00, 1000, 200);
+        assert_eq!(checkpoint.prompt_id, "prompt-a");
+        assert!((checkpoint.cost_at_turn_start - 5.00).abs() < f64::EPSILON);
+        assert_eq!(checkpoint.input_tokens_at_turn_start, 1000);
+        assert_eq!(checkpoint.output_tokens_at_turn_start, 200);
     }
 
     #[test]
-    fn test_turn_cost_checkpoint_roundtrips() {
+    fn test_resolve_turn_checkpoint_returns_existing_baseline_for_same_prompt_id() {
         let dir = tempfile::tempdir().expect("tempdir");
         let transcript = dir.path().join("transcript.jsonl");
-        let checkpoint = TurnCostCheckpoint {
-            prompt_id: "prompt-a".to_string(),
-            cost_at_turn_start: 5.00,
-        };
-        write_turn_cost_checkpoint(&transcript, &checkpoint);
-        let read_back = read_turn_cost_checkpoint(&transcript).unwrap();
-        assert_eq!(read_back.prompt_id, "prompt-a");
-        assert!((read_back.cost_at_turn_start - 5.00).abs() < f64::EPSILON);
+        resolve_turn_checkpoint(&transcript, "prompt-a", 5.00, 1000, 200);
+        // Cost/tokens climbed, but same prompt_id — must return the ORIGINAL baseline.
+        let checkpoint = resolve_turn_checkpoint(&transcript, "prompt-a", 5.14, 1300, 260);
+        assert!((checkpoint.cost_at_turn_start - 5.00).abs() < f64::EPSILON);
+        assert_eq!(checkpoint.input_tokens_at_turn_start, 1000);
+        assert_eq!(checkpoint.output_tokens_at_turn_start, 200);
     }
 
     #[test]
-    fn test_turn_cost_checkpoint_overwrite_replaces_prior_value() {
+    fn test_resolve_turn_checkpoint_resets_baseline_on_new_prompt_id() {
         let dir = tempfile::tempdir().expect("tempdir");
         let transcript = dir.path().join("transcript.jsonl");
-        write_turn_cost_checkpoint(
-            &transcript,
-            &TurnCostCheckpoint {
-                prompt_id: "prompt-a".to_string(),
-                cost_at_turn_start: 5.00,
-            },
+        resolve_turn_checkpoint(&transcript, "prompt-a", 5.00, 1000, 200);
+        let checkpoint = resolve_turn_checkpoint(&transcript, "prompt-b", 5.14, 1300, 260);
+        assert_eq!(checkpoint.prompt_id, "prompt-b");
+        assert!((checkpoint.cost_at_turn_start - 5.14).abs() < f64::EPSILON);
+        assert_eq!(checkpoint.input_tokens_at_turn_start, 1300);
+        assert_eq!(checkpoint.output_tokens_at_turn_start, 260);
+    }
+
+    #[test]
+    fn test_resolve_turn_checkpoint_is_idempotent_across_repeated_calls_same_turn() {
+        // Simulates multiple sub-token renders within one process invocation
+        // (cost.turn_delta, context_window.turn_input_tokens, ... ) all calling
+        // the resolver for the same render — none of them should reset the
+        // baseline that an earlier one in the same turn already established.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("transcript.jsonl");
+        let first = resolve_turn_checkpoint(&transcript, "prompt-a", 5.00, 1000, 200);
+        let second = resolve_turn_checkpoint(&transcript, "prompt-a", 5.00, 1000, 200);
+        assert!((first.cost_at_turn_start - second.cost_at_turn_start).abs() < f64::EPSILON);
+        assert_eq!(
+            first.input_tokens_at_turn_start,
+            second.input_tokens_at_turn_start
         );
-        write_turn_cost_checkpoint(
-            &transcript,
-            &TurnCostCheckpoint {
-                prompt_id: "prompt-b".to_string(),
-                cost_at_turn_start: 5.14,
-            },
-        );
-        let read_back = read_turn_cost_checkpoint(&transcript).unwrap();
-        assert_eq!(read_back.prompt_id, "prompt-b");
-        assert!((read_back.cost_at_turn_start - 5.14).abs() < f64::EPSILON);
     }
 }
