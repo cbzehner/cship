@@ -4,6 +4,13 @@ use nu_ansi_term::{Color, Style};
 /// Style string format: space-separated tokens like "bold green" or "fg:red bg:blue".
 /// Returns plain content string if style_str is None or empty.
 pub fn apply_style(content: &str, style_str: Option<&str>) -> String {
+    if content.is_empty() {
+        // Painting an empty string still emits a prefix+reset ANSI sequence with
+        // no visible effect — inert bytes that only bloat output. This matters
+        // for `paint_marked_segments`, whose outer segments are often empty
+        // (e.g. a `{pace}` marker at the very start or end of a format string).
+        return String::new();
+    }
     let Some(style_str) = style_str else {
         return content.to_string();
     };
@@ -98,6 +105,58 @@ pub fn resolve_threshold_style<'a>(
         return Some(warn);
     }
     style
+}
+
+/// Marker byte delimiting an independently-styled segment within a larger string.
+/// NUL never appears in legitimate percentage/time/text content, so it is safe
+/// to use as a split point.
+const SEGMENT_MARK: char = '\u{0}';
+
+/// Wrap `text` so a later `paint_marked_segments` call can style it independently
+/// of whatever outer style wraps the surrounding content.
+///
+/// Naively painting an inner segment and embedding the result inside a string that
+/// is later passed to `Style::paint` does not nest: `nu_ansi_term` terminates every
+/// paint call with a full SGR reset (`\x1b[0m`), so the inner segment's reset also
+/// kills the outer style for every character that follows it. ANSI has no style
+/// stack. `mark_segment` defers painting — it stores the intended style alongside
+/// the text — so `paint_marked_segments` can paint each segment as its own
+/// independent, non-overlapping `Style::paint` call instead.
+pub fn mark_segment(style: Option<&str>, text: &str) -> String {
+    format!(
+        "{SEGMENT_MARK}{}{SEGMENT_MARK}{text}{SEGMENT_MARK}",
+        style.unwrap_or("")
+    )
+}
+
+/// Paint `content` that may contain `mark_segment` markers.
+///
+/// Text outside markers is painted with `outer_style`; text inside a marker is
+/// painted with its own embedded style. Every segment is painted independently
+/// (its own prefix and reset), so no segment's reset code clobbers another's
+/// styling — see `mark_segment` for why naively nesting styled strings breaks.
+///
+/// If `content` has no markers, this is equivalent to `apply_style(content, outer_style)`.
+pub fn paint_marked_segments(content: &str, outer_style: Option<&str>) -> String {
+    if !content.contains(SEGMENT_MARK) {
+        return apply_style(content, outer_style);
+    }
+
+    let mut out = String::with_capacity(content.len() + 16);
+    let mut parts = content.split(SEGMENT_MARK);
+
+    if let Some(first) = parts.next() {
+        out.push_str(&apply_style(first, outer_style));
+    }
+    while let Some(style) = parts.next() {
+        let Some(inner) = parts.next() else { break };
+        let inner_style = if style.is_empty() { None } else { Some(style) };
+        out.push_str(&apply_style(inner, inner_style));
+        if let Some(outer) = parts.next() {
+            out.push_str(&apply_style(outer, outer_style));
+        }
+    }
+    out
 }
 
 /// Remove terminal control characters from an untrusted string.
@@ -483,5 +542,64 @@ mod tests {
             "unexpected ANSI for 256: {result:?}"
         );
         assert_eq!(result, "text");
+    }
+
+    // --- mark_segment / paint_marked_segments ---
+
+    #[test]
+    fn test_no_markers_behaves_like_apply_style() {
+        let result = paint_marked_segments("plain text", Some("green"));
+        assert_eq!(result, apply_style("plain text", Some("green")));
+    }
+
+    #[test]
+    fn test_marked_segment_gets_its_own_style_not_outer() {
+        let content = format!("5h: {}", mark_segment(Some("red"), "+8%"));
+        let result = paint_marked_segments(&content, Some("green"));
+        // Outer "5h: " painted green, inner "+8%" painted red — two distinct
+        // color codes, not just one covering the whole string.
+        assert!(
+            result.contains("32m"),
+            "expected green (32) for outer text: {result:?}"
+        );
+        assert!(
+            result.contains("31m"),
+            "expected red (31) for marked segment: {result:?}"
+        );
+        assert!(result.contains("+8%"));
+    }
+
+    #[test]
+    fn test_outer_style_resumes_after_marked_segment() {
+        // Regression test for the nesting bug: text AFTER a marked segment must
+        // still carry the outer style, not fall back to terminal default because
+        // the marked segment's own reset code killed it.
+        let content = format!("before {} after", mark_segment(Some("red"), "PACE"));
+        let result = paint_marked_segments(&content, Some("green"));
+        let after_marker = result.split("PACE").nth(1).unwrap();
+        assert!(
+            after_marker.contains("32m"),
+            "text after the marked segment must re-establish the outer style: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_marked_segment_empty_style_means_unstyled() {
+        let content = mark_segment(None, "plain");
+        let result = paint_marked_segments(&content, Some("green"));
+        // Marked segment has no style, so it must NOT pick up "green" — but the
+        // surrounding (empty) outer text still would if present.
+        assert_eq!(result, "plain");
+    }
+
+    #[test]
+    fn test_mark_segment_roundtrips_through_paint() {
+        let content = mark_segment(Some("bold"), "text");
+        let result = paint_marked_segments(&content, None);
+        assert!(
+            result.contains('\x1b'),
+            "expected ANSI for bold: {result:?}"
+        );
+        assert!(result.contains("text"));
     }
 }

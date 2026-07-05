@@ -341,6 +341,25 @@ pub struct UsageLimitsConfig {
     /// Placeholders: {pct}, {reset}, {remaining}, {pace}
     /// Default: "oauth {pct}%"
     pub oauth_apps_format: Option<String>,
+    /// Style for `{pace}` in `five_hour_format`/`seven_day_format` when usage is within
+    /// 2 points of the expected linear-consumption rate ("on track"). Tier cutoffs
+    /// (2 / 12 points) are fixed, not configurable — only the colors are.
+    /// Default: "dimmed".
+    pub pace_on_track_style: Option<String>,
+    /// Style for `{pace}` when usage is ahead of the expected pace (consuming budget
+    /// faster than time is passing) by more than 2 but at most 12 points.
+    /// Default: "yellow".
+    pub pace_slight_ahead_style: Option<String>,
+    /// Style for `{pace}` when usage is ahead of the expected pace by more than 12 points.
+    /// Default: "bold red".
+    pub pace_far_ahead_style: Option<String>,
+    /// Style for `{pace}` when usage is behind the expected pace (consuming budget
+    /// slower than time is passing — headroom) by more than 2 but at most 12 points.
+    /// Default: "green".
+    pub pace_slight_behind_style: Option<String>,
+    /// Style for `{pace}` when usage is behind the expected pace by more than 12 points.
+    /// Default: "bold green".
+    pub pace_far_behind_style: Option<String>,
 }
 
 /// Configuration for `[cship.peak_usage]` — peak-time indicator.
