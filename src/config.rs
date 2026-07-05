@@ -23,6 +23,7 @@ pub struct CshipConfig {
     pub peak_usage: Option<PeakUsageConfig>,
     pub starship_prompt: Option<StarshipPromptConfig>,
     pub account: Option<AccountConfig>,
+    pub cache_hit_ratio: Option<CacheHitRatioConfig>,
 }
 
 /// Per-module config fields shared by all native CShip modules.
@@ -357,6 +358,33 @@ pub struct PeakUsageConfig {
     /// End of peak window in US Pacific time, exclusive (0–24). Default: 17.
     /// Use 24 to mean "through end of day" (e.g., `start_hour = 0, end_hour = 24` = all day).
     pub end_hour: Option<u32>,
+}
+
+/// Configuration for `[cship.cache_hit_ratio]` — fraction of this render's input
+/// tokens served from Anthropic's prompt cache rather than processed fresh.
+///
+/// A descending threshold (low ratio = bad), unlike most modules' ascending
+/// thresholds — implemented by negating the comparison, same technique as
+/// `SubfieldConfig.invert_threshold` uses elsewhere.
+#[derive(Debug, Deserialize, Default)]
+pub struct CacheHitRatioConfig {
+    pub disabled: Option<bool>,
+    /// Style when the ratio is strictly above `warn_threshold` (healthy). Default: "dimmed" —
+    /// deliberately quiet, since a healthy session sits here almost continuously and the
+    /// *drop* below it is the signal worth noticing, not the steady-state number.
+    pub style: Option<String>,
+    /// Ratio % at or below which style switches to `warn_style` (inclusive — matches
+    /// `ansi::resolve_threshold_style`'s own `>=` boundary convention). Default: 90.
+    pub warn_threshold: Option<f64>,
+    /// Style at warn level. Default: "yellow".
+    pub warn_style: Option<String>,
+    /// Ratio % at or below which style switches to `critical_style` (inclusive,
+    /// checked before `warn_threshold`). Default: 70.
+    pub critical_threshold: Option<f64>,
+    /// Style at critical level. Default: "bold red".
+    pub critical_style: Option<String>,
+    /// Format string. Placeholder: `{pct}` (integer percentage). Default: "cache-hit {pct}%".
+    pub format: Option<String>,
 }
 
 /// Configuration for `[cship.starship_prompt]` — renders full starship prompt as a token.
