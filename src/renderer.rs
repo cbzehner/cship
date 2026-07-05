@@ -57,9 +57,19 @@ fn parse_line(line: &str) -> Vec<Token> {
             }
             Some(_) => {
                 // special_pos == 0 and not '[' (handled above) → must be '$'
+                //
+                // Token names are ASCII alphanumeric, '_', or '.' — every real module
+                // name (`cship.cost.turn_delta`) and passthrough variable
+                // (`git_branch`) is shaped that way. Scanning for the first character
+                // OUTSIDE that set (rather than enumerating specific stop characters
+                // like whitespace/'['/'$') means any punctuation placed directly
+                // against a token — parens, slashes, colons, commas, whatever a config
+                // author reaches for next — terminates the name correctly instead of
+                // silently getting swallowed into a now-invalid lookup that renders
+                // empty and drops the punctuation with it.
                 let after_dollar = &remaining[1..];
                 let name_end = after_dollar
-                    .find(|c: char| c.is_whitespace() || c == '[' || c == '$')
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
                     .unwrap_or(after_dollar.len());
                 let name = &after_dollar[..name_end];
                 if !name.is_empty() {
@@ -224,6 +234,50 @@ mod tests {
         );
         assert!(matches!(&tokens[1], Token::Literal(t) if t == " "));
         assert!(matches!(&tokens[2], Token::Native(n) if n == "cship.model"));
+    }
+
+    #[test]
+    fn test_parse_line_closing_paren_terminates_token_name() {
+        // Regression: a token immediately followed by punctuation must not
+        // swallow that punctuation into its name — that silently breaks the
+        // module lookup AND drops the punctuation from the rendered output.
+        // This renderer has no conditional-group syntax of its own; literal
+        // parens around a token must round-trip as plain literal text.
+        let tokens = parse_line("(turn $cship.cost.turn_delta)");
+        assert_eq!(tokens.len(), 3);
+        assert!(matches!(&tokens[0], Token::Literal(t) if t == "(turn "));
+        assert!(matches!(&tokens[1], Token::Native(n) if n == "cship.cost.turn_delta"));
+        assert!(matches!(&tokens[2], Token::Literal(t) if t == ")"));
+    }
+
+    #[test]
+    fn test_parse_line_opening_paren_terminates_token_name() {
+        // Same bug, opposite side: a token immediately followed by '(' (no space).
+        let tokens = parse_line("$cship.model(extra)");
+        assert_eq!(tokens.len(), 2);
+        assert!(matches!(&tokens[0], Token::Native(n) if n == "cship.model"));
+        assert!(matches!(&tokens[1], Token::Literal(t) if t == "(extra)"));
+    }
+
+    #[test]
+    fn test_parse_line_slash_terminates_token_name() {
+        // General allowlist fix, not just parens: any non-identifier punctuation
+        // (e.g. '/', used in compact "⇡tokens/↓tokens"-style formats) must also
+        // terminate the token name rather than getting swallowed into it.
+        let tokens = parse_line("$cship.context_window.total_input_tokens/rest");
+        assert_eq!(tokens.len(), 2);
+        assert!(
+            matches!(&tokens[0], Token::Native(n) if n == "cship.context_window.total_input_tokens")
+        );
+        assert!(matches!(&tokens[1], Token::Literal(t) if t == "/rest"));
+    }
+
+    #[test]
+    fn test_parse_line_colon_terminates_token_name() {
+        let tokens = parse_line("$cship.model:extra");
+        assert_eq!(tokens.len(), 2);
+        assert!(matches!(&tokens[0], Token::Native(n) if n == "cship.model"));
+        assert!(matches!(&tokens[1], Token::Literal(t) if t == ":extra"));
     }
 
     #[test]
