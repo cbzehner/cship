@@ -561,6 +561,40 @@ end_hour   = 17
 
 ---
 
+## `[cship.cache_freshness]` — Prompt-Cache Freshness
+
+Approximates whether Anthropic's ephemeral prompt cache is still warm, using time since the session transcript file was last written as a proxy for "time since the last API turn."
+
+This is a heuristic, not a certainty. It doesn't detect subagent turns (always a 5-minute cache TTL, even inside a session that otherwise gets a 1-hour TTL) or hard cache-busting events — model/effort switches, MCP connect/disconnect, `/compact`, denying a whole tool, or a Claude Code upgrade all invalidate the cache immediately regardless of elapsed time.
+
+**Token:** `$cship.cache_freshness`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `disabled` | `bool` | `false` | Hide this module |
+| `style` | `string` | `"green"` | Style while fresh |
+| `warn_threshold` | `float` | 80% of `critical_threshold` | Seconds elapsed at which the "aging" state begins — the actionable window where sending a message would still refresh the cache before it expires |
+| `warn_style` | `string` | `"yellow"` | Style while aging |
+| `critical_threshold` | `float` | `3600` if `rate_limits` was present on stdin (implies a Pro/Max subscription, which gets a 1-hour cache TTL for the main conversation), else `300` (metered/API-billing and subagent default) | Seconds elapsed at which the cache is assumed cold — purely informational past this point; nothing recovers a cache once it's cold |
+| `critical_style` | `string` | `"dimmed"` | Style while cold |
+| `fresh_symbol` | `string` | `"●"` | Glyph while fresh |
+| `aging_symbol` | `string` | `"◐"` | Glyph while aging |
+| `cold_symbol` | `string` | `"○"` | Glyph while cold |
+| `format` | `string` | `"{symbol}{elapsed}"` | Format string. Placeholders: `{symbol}` (stage glyph), `{elapsed}` (human duration since the transcript was last written, e.g. `2m0s`) |
+
+The default `critical_threshold` heuristic can misfire — `rate_limits` can be transiently absent early in a session, and Bedrock/Vertex/Enterprise setups don't map cleanly to "subscription vs. metered." Set `critical_threshold` explicitly if you know your billing mode rather than relying on the guess.
+
+Claude Code only re-invokes the statusline on discrete events (new assistant message, `/compact`, permission-mode change, vim-mode toggle) by default, so this indicator is otherwise static between turns. To have it visibly age/cool while a session sits idle (e.g. waiting on a background subagent), add [`refreshInterval`](https://code.claude.com/docs/en/statusline) to your Claude Code `statusLine` settings, not to this config.
+
+```toml
+[cship.cache_freshness]
+warn_style     = "yellow"
+critical_style = "dimmed"
+format         = "cache {symbol} {elapsed}"
+```
+
+---
+
 ## `[cship.starship_prompt]` — Full Starship Prompt
 
 Renders your entire Starship-configured prompt in a single call. Unlike per-module passthrough (e.g., `$directory`, `$git_branch`), this token invokes `starship prompt` to produce the complete rendered prompt with all configured modules.
