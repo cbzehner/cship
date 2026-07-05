@@ -92,16 +92,16 @@ pub(crate) fn format_output(
     let org = profile.organization_name.as_deref().unwrap_or("");
     let display = profile.account_display_name.as_deref().unwrap_or("");
     let email = profile.account_email.as_deref().unwrap_or("");
-    let tier = profile.organization_tier.as_deref().unwrap_or("");
     let kind = profile.organization_type.as_deref().unwrap_or("");
     let label = resolve_label(profile, cfg);
+    let tier = resolve_tier(profile, cfg);
 
     let rendered = fmt
         .replace("{label}", &label)
         .replace("{organization}", org)
         .replace("{display_name}", display)
         .replace("{email}", email)
-        .replace("{tier}", tier)
+        .replace("{tier}", &tier)
         .replace("{type}", kind);
 
     let trimmed = rendered.trim();
@@ -130,6 +130,20 @@ fn resolve_label(profile: &AccountProfile, cfg: &AccountConfig) -> String {
         return name.to_string();
     }
     String::new()
+}
+
+/// Resolve the `{tier}` placeholder. Lookup order:
+/// 1. `cfg.tier_labels[organization_tier]` — user-defined alias (opt in)
+/// 2. `profile.organization_tier`          — raw tier string
+/// 3. empty string                          — nothing to render
+fn resolve_tier(profile: &AccountProfile, cfg: &AccountConfig) -> String {
+    let Some(tier) = profile.organization_tier.as_deref() else {
+        return String::new();
+    };
+    if let Some(mapped) = cfg.tier_labels.as_ref().and_then(|m| m.get(tier)) {
+        return mapped.clone();
+    }
+    tier.to_string()
 }
 
 #[cfg(test)]
@@ -209,6 +223,48 @@ mod tests {
         let cfg = AccountConfig::default();
         let out = format_output("{tier}", &profile(), &cfg).unwrap();
         assert_eq!(out, "default_claude_max_5x");
+    }
+
+    #[test]
+    fn test_tier_labels_map_overrides_raw_tier() {
+        let mut tier_labels = BTreeMap::new();
+        tier_labels.insert("default_claude_max_5x".to_string(), "Max 5x".to_string());
+        let cfg = AccountConfig {
+            tier_labels: Some(tier_labels),
+            ..Default::default()
+        };
+        let out = format_output("{tier}", &profile(), &cfg).unwrap();
+        assert_eq!(out, "Max 5x");
+    }
+
+    #[test]
+    fn test_tier_labels_map_miss_falls_back_to_raw_tier() {
+        let mut tier_labels = BTreeMap::new();
+        tier_labels.insert("some_other_tier".to_string(), "Other".to_string());
+        let cfg = AccountConfig {
+            tier_labels: Some(tier_labels),
+            ..Default::default()
+        };
+        let out = format_output("{tier}", &profile(), &cfg).unwrap();
+        assert_eq!(out, "default_claude_max_5x");
+    }
+
+    #[test]
+    fn test_tier_labels_absent_uses_raw_tier() {
+        let cfg = AccountConfig::default();
+        let out = format_output("{tier}", &profile(), &cfg).unwrap();
+        assert_eq!(out, "default_claude_max_5x");
+    }
+
+    #[test]
+    fn test_tier_absent_from_profile_renders_empty() {
+        let profile_no_tier = AccountProfile {
+            organization_tier: None,
+            ..profile()
+        };
+        let cfg = AccountConfig::default();
+        let out = format_output("[{tier}]", &profile_no_tier, &cfg).unwrap();
+        assert_eq!(out, "[]");
     }
 
     #[test]

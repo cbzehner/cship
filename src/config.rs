@@ -377,7 +377,8 @@ pub struct StarshipPromptConfig {
 /// - `{organization}` — raw organization `name` from the API (e.g. `"Fulcrum Genomics"`).
 /// - `{display_name}` — account `display_name` (e.g. `"Nils"`).
 /// - `{email}` — account `email` (PII; opt in explicitly).
-/// - `{tier}` — organization `rate_limit_tier` (e.g. `"default_claude_max_5x"`).
+/// - `{tier}` — organization `rate_limit_tier`, through the `tier_labels` map if
+///   set (e.g. `"default_claude_max_5x"` → `"Max 5x"`), else the raw API value.
 /// - `{type}` — organization `organization_type` (e.g. `"claude_team"`, `"personal"`).
 #[derive(Debug, Deserialize, Default)]
 pub struct AccountConfig {
@@ -392,6 +393,12 @@ pub struct AccountConfig {
     /// When a rendered value uses `{label}` and this map is absent or doesn't contain
     /// the organization, the raw organization name is used instead.
     pub labels: Option<std::collections::BTreeMap<String, String>>,
+    /// Opt-in mapping from raw `rate_limit_tier` → user-friendly label, same
+    /// lookup contract as `labels` but for `{tier}` instead of `{label}`.
+    /// Example: `{ "default_claude_max_5x" = "Max 5x" }`.
+    /// When this map is absent or doesn't contain the raw tier, `{tier}` renders
+    /// the raw API value unchanged.
+    pub tier_labels: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Result of a config load operation — includes the loaded config and its source.

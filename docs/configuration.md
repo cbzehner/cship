@@ -495,6 +495,7 @@ Displays which Anthropic account the active Claude Code session is signed in to 
 | `format` | `string` | `"{label}"` | Format string built from the placeholders below |
 | `ttl` | `integer` | `86400` | Cache TTL in seconds (default 24h). The cache is also invalidated automatically when you switch accounts (token fingerprint change). |
 | `labels` | `table` | — | Opt-in map from raw organization name → friendly label, e.g. `{ "Fulcrum Genomics" = "work", "Personal Workspace" = "personal" }` |
+| `tier_labels` | `table` | — | Opt-in map from raw `rate_limit_tier` → friendly label, e.g. `{ "default_claude_max_5x" = "Max 5x" }`. Same lookup contract as `labels`, but for `{tier}`. |
 
 **Placeholders** (available in `format`):
 
@@ -504,7 +505,7 @@ Displays which Anthropic account the active Claude Code session is signed in to 
 | `{organization}` | Raw organization name (e.g. `Fulcrum Genomics`) |
 | `{display_name}` | Account display name (e.g. `Nils`) |
 | `{email}` | Account email — treat as PII; opt in by referencing it in `format` |
-| `{tier}` | Organization rate-limit tier (e.g. `default_claude_max_5x`) |
+| `{tier}` | Organization rate-limit tier, through `tier_labels` if set, else the raw API value (e.g. `default_claude_max_5x`) |
 | `{type}` | Organization type (e.g. `claude_team`, `personal`) |
 
 **Prerequisites:** Requires an OAuth token in the OS credential store (the same credential used by `usage_limits`). On Linux/WSL2, install `libsecret-tools` and store your token with `secret-tool`. If the module renders nothing, run `cship explain cship.account` for a diagnosis (missing credential, expired token, or unreachable API).
@@ -519,6 +520,10 @@ format = "{label}"
 [cship.account.labels]
 "Fulcrum Genomics" = "work"
 "Personal Workspace" = "personal"
+
+# Map raw rate-limit tiers to short labels
+[cship.account.tier_labels]
+"default_claude_max_5x" = "Max 5x"
 ```
 
 To show more detail, reference additional placeholders:
