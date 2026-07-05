@@ -57,9 +57,18 @@ fn parse_line(line: &str) -> Vec<Token> {
             }
             Some(_) => {
                 // special_pos == 0 and not '[' (handled above) → must be '$'
+                //
+                // '(' / ')' also terminate a token name even though this renderer has no
+                // conditional-group syntax of its own (that's a separate per-module
+                // format-string feature in format.rs) — without this, literal parens
+                // written around a token (e.g. `"(turn $cship.cost.turn_delta)"`) get
+                // swallowed into the token name, the lookup fails silently, and the
+                // closing paren vanishes along with it.
                 let after_dollar = &remaining[1..];
                 let name_end = after_dollar
-                    .find(|c: char| c.is_whitespace() || c == '[' || c == '$')
+                    .find(|c: char| {
+                        c.is_whitespace() || c == '[' || c == '$' || c == '(' || c == ')'
+                    })
                     .unwrap_or(after_dollar.len());
                 let name = &after_dollar[..name_end];
                 if !name.is_empty() {
@@ -224,6 +233,31 @@ mod tests {
         );
         assert!(matches!(&tokens[1], Token::Literal(t) if t == " "));
         assert!(matches!(&tokens[2], Token::Native(n) if n == "cship.model"));
+    }
+
+    #[test]
+    fn test_parse_line_closing_paren_terminates_token_name() {
+        // Regression: a token immediately followed by ')' must not swallow the
+        // paren into its name — that silently breaks the module lookup AND drops
+        // the closing paren from the rendered output. This renderer has no
+        // conditional-group syntax of its own; literal parens around a token
+        // (e.g. from someone assuming Starship-style grouping) must round-trip
+        // as plain literal text.
+        let tokens = parse_line("(turn $cship.cost.turn_delta)");
+        assert_eq!(tokens.len(), 3);
+        assert!(matches!(&tokens[0], Token::Literal(t) if t == "(turn "));
+        assert!(matches!(&tokens[1], Token::Native(n) if n == "cship.cost.turn_delta"));
+        assert!(matches!(&tokens[2], Token::Literal(t) if t == ")"));
+    }
+
+    #[test]
+    fn test_parse_line_opening_paren_terminates_token_name() {
+        // Same bug, opposite side: a token immediately followed by '(' (no space)
+        // must not swallow the paren either.
+        let tokens = parse_line("$cship.model(extra)");
+        assert_eq!(tokens.len(), 2);
+        assert!(matches!(&tokens[0], Token::Native(n) if n == "cship.model"));
+        assert!(matches!(&tokens[1], Token::Literal(t) if t == "(extra)"));
     }
 
     #[test]
