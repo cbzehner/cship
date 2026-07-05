@@ -17,6 +17,25 @@ fn apply_cw_style(content: &str, cfg: &CshipConfig) -> String {
     )
 }
 
+/// Format a token count compactly: `999` as-is, `1390` → `"1.3k"`, `623183` → `"623k"`,
+/// `2_400_000` → `"2.4m"`. Truncates (doesn't round) the shown decimal — `1390` is
+/// `"1.3k"` not `"1.4k"` — so the displayed value never reads as larger than the
+/// real one. Precision drops to whole units once the shown quantity reaches 100
+/// (100k stops showing a decimal, matching how nobody writes "100.0k").
+fn humanize_token_count(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else if n < 100_000 {
+        format!("{}.{}k", n / 1000, (n % 1000) / 100)
+    } else if n < 1_000_000 {
+        format!("{}k", n / 1000)
+    } else if n < 100_000_000 {
+        format!("{}.{}m", n / 1_000_000, (n % 1_000_000) / 100_000)
+    } else {
+        format!("{}m", n / 1_000_000)
+    }
+}
+
 /// Renders `$cship.context_window.used_percentage` — integer percentage, no `%` sign.
 pub fn render_used_percentage(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
     if is_disabled(cfg) {
@@ -200,7 +219,7 @@ pub fn render_total_input_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<Str
             return None;
         }
     };
-    let val_str = val.to_string();
+    let val_str = humanize_token_count(val);
     crate::format::render_styled_value(
         &val_str,
         Some(val as f64),
@@ -230,7 +249,7 @@ pub fn render_total_output_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<St
             return None;
         }
     };
-    let val_str = val.to_string();
+    let val_str = humanize_token_count(val);
     crate::format::render_styled_value(
         &val_str,
         Some(val as f64),
@@ -470,7 +489,7 @@ pub fn render_turn_input_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<Stri
     };
     let checkpoint = resolve_turn_checkpoint(ctx, "cship.context_window.turn_input_tokens")?;
     let delta = total.saturating_sub(checkpoint.input_tokens_at_turn_start);
-    let val_str = delta.to_string();
+    let val_str = humanize_token_count(delta);
     crate::format::render_styled_value(
         &val_str,
         Some(delta as f64),
@@ -502,7 +521,7 @@ pub fn render_turn_output_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<Str
     };
     let checkpoint = resolve_turn_checkpoint(ctx, "cship.context_window.turn_output_tokens")?;
     let delta = total.saturating_sub(checkpoint.output_tokens_at_turn_start);
-    let val_str = delta.to_string();
+    let val_str = humanize_token_count(delta);
     crate::format::render_styled_value(
         &val_str,
         Some(delta as f64),
@@ -516,6 +535,42 @@ mod tests {
     use super::*;
     use crate::config::{ContextWindowConfig, ContextWindowSubfieldConfig, CshipConfig};
     use crate::context::{Context, ContextWindow, CurrentUsage};
+
+    // ── humanize_token_count() tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_humanize_below_1000_is_unchanged() {
+        assert_eq!(humanize_token_count(0), "0");
+        assert_eq!(humanize_token_count(999), "999");
+    }
+
+    #[test]
+    fn test_humanize_truncates_not_rounds() {
+        // 1390 truncates to "1.3k", not "1.4k" (which rounding would give).
+        assert_eq!(humanize_token_count(1390), "1.3k");
+        assert_eq!(humanize_token_count(3673), "3.6k");
+    }
+
+    #[test]
+    fn test_humanize_thousands_boundary() {
+        assert_eq!(humanize_token_count(1000), "1.0k");
+        assert_eq!(humanize_token_count(1000 * 100 - 1), "99.9k");
+    }
+
+    #[test]
+    fn test_humanize_drops_decimal_at_100k() {
+        assert_eq!(humanize_token_count(100_000), "100k");
+        assert_eq!(humanize_token_count(623_183), "623k");
+        assert_eq!(humanize_token_count(999_999), "999k");
+    }
+
+    #[test]
+    fn test_humanize_millions() {
+        assert_eq!(humanize_token_count(1_000_000), "1.0m");
+        assert_eq!(humanize_token_count(2_400_000), "2.4m");
+        assert_eq!(humanize_token_count(99_999_999), "99.9m");
+        assert_eq!(humanize_token_count(100_000_000), "100m");
+    }
 
     fn ctx_full() -> Context {
         Context {
@@ -567,18 +622,20 @@ mod tests {
     #[test]
     fn test_total_input_tokens() {
         let ctx = ctx_full();
+        // 15234 humanizes to "15.2k" (truncated, not rounded)
         assert_eq!(
             render_total_input_tokens(&ctx, &CshipConfig::default()),
-            Some("15234".to_string())
+            Some("15.2k".to_string())
         );
     }
 
     #[test]
     fn test_total_output_tokens() {
         let ctx = ctx_full();
+        // 4521 humanizes to "4.5k" (truncated, not rounded)
         assert_eq!(
             render_total_output_tokens(&ctx, &CshipConfig::default()),
-            Some("4521".to_string())
+            Some("4.5k".to_string())
         );
     }
 

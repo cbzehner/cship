@@ -243,8 +243,8 @@ Displays detailed context window token counts. The parent token shows used/total
 | `$cship.context_window.used_percentage` | % of context window used |
 | `$cship.context_window.remaining_percentage` | % of context window remaining |
 | `$cship.context_window.size` | Total context window size (tokens) |
-| `$cship.context_window.total_input_tokens` | Total input tokens this session |
-| `$cship.context_window.total_output_tokens` | Total output tokens this session |
+| `$cship.context_window.total_input_tokens` | Total input tokens this session, humanized (`999`, `15.2k`, `623k`, `2.4m`) |
+| `$cship.context_window.total_output_tokens` | Total output tokens this session, humanized (same scheme) |
 | `$cship.context_window.current_usage_input_tokens` | Current turn input tokens |
 | `$cship.context_window.current_usage_output_tokens` | Current turn output tokens |
 | `$cship.context_window.current_usage_cache_creation_input_tokens` | Cache creation tokens |
@@ -257,7 +257,7 @@ Each sub-field supports `style`, `symbol`, `format`, `warn_threshold`, `warn_sty
 
 #### `turn_input_tokens` / `turn_output_tokens` — tokens since the current turn started
 
-Mirrors `[cship.cost.turn_delta]`'s turn-boundary detection (via `prompt_id`) so token counts and dollar cost can be correlated on the same turn — e.g. "that action cost $0.17 and used 1000 input / 100 output tokens." Both reset to `0` the moment a new prompt is submitted, and share the same per-session checkpoint file `[cship.cost.turn_delta]` uses (all three deltas — cost, input tokens, output tokens — must reset on the exact same turn boundary, so they're backed by one checkpoint, not three independent ones).
+Mirrors `[cship.cost.turn_delta]`'s turn-boundary detection (via `prompt_id`) so token counts and dollar cost can be correlated on the same turn — e.g. "that action cost $0.17 and used 1000 input / 100 output tokens." Both reset to `0` the moment a new prompt is submitted, and share the same per-session checkpoint file `[cship.cost.turn_delta]` uses (all three deltas — cost, input tokens, output tokens — must reset on the exact same turn boundary, so they're backed by one checkpoint, not three independent ones). Rendered humanized, same scheme as `total_input_tokens`/`total_output_tokens` (`999`, `15.2k`, `623k`, `2.4m` — truncated, not rounded).
 
 ```toml
 [cship.context_window.turn_input_tokens]
