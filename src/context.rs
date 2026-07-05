@@ -10,6 +10,14 @@ pub struct Context {
     pub cwd: Option<String>,
     pub session_id: Option<String>,
     pub transcript_path: Option<String>,
+    /// Stable per-turn identifier — unchanged across every render that belongs to
+    /// the same user prompt (including its tool calls), and different from the
+    /// previous value once a new prompt is submitted. Used by
+    /// `cost::render_turn_delta` to detect turn boundaries without parsing the
+    /// transcript. Confirmed empirically (not in official docs): two renders
+    /// within one ongoing turn shared the same `prompt_id` while `cost.total_cost_usd`
+    /// increased between them.
+    pub prompt_id: Option<String>,
     pub version: Option<String>,
     /// Top-level boolean (NOT inside context_window).
     pub exceeds_200k_tokens: Option<bool>,
@@ -123,6 +131,7 @@ impl Context {
         clean(&mut self.cwd);
         clean(&mut self.session_id);
         clean(&mut self.transcript_path);
+        clean(&mut self.prompt_id);
         clean(&mut self.version);
         if let Some(m) = &mut self.model {
             clean(&mut m.id);

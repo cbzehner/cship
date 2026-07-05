@@ -174,6 +174,72 @@ pub fn render_total_lines_removed(ctx: &Context, cfg: &CshipConfig) -> Option<St
     crate::format::render_styled_value(&val_str, Some(val as f64), sub_cfg, None)
 }
 
+/// Renders `$cship.cost.turn_delta` — cost accrued since the current turn started.
+///
+/// Turn boundaries are detected via `prompt_id`, a stable identifier that stays the
+/// same across every render within one user prompt (including its tool calls) and
+/// changes once a new prompt is submitted — confirmed empirically by comparing two
+/// live renders mid-turn, not documented behavior. A per-session checkpoint file
+/// (keyed off `transcript_path`, mirroring the usage-limits cache) stores the
+/// `total_cost_usd` observed at the start of the current `prompt_id`; the delta is
+/// `current total - that checkpoint`.
+///
+/// On a `prompt_id` change (or no checkpoint yet), this render both reports `0.00`
+/// and writes a fresh checkpoint at the current total — so the very first render of
+/// a new turn always shows zero, which is correct: nothing has accrued yet.
+pub fn render_turn_delta(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
+    let cost_cfg = cfg.cost.as_ref();
+    let sub_cfg = cost_cfg.and_then(|c| c.turn_delta.as_ref());
+    if is_subfield_disabled(sub_cfg, cost_cfg) {
+        return None;
+    }
+
+    let total = match ctx.cost.as_ref().and_then(|c| c.total_cost_usd) {
+        Some(v) => v,
+        None => {
+            tracing::warn!("cship.cost.turn_delta: total_cost_usd absent from context");
+            return None;
+        }
+    };
+    let Some(prompt_id) = ctx.prompt_id.as_deref() else {
+        tracing::warn!(
+            "cship.cost.turn_delta: prompt_id absent from context — cannot detect turn boundaries"
+        );
+        return None;
+    };
+    let Some(transcript_path) = ctx.transcript_path.as_deref() else {
+        tracing::warn!("cship.cost.turn_delta: transcript_path absent from context");
+        return None;
+    };
+    let transcript_path = std::path::Path::new(transcript_path);
+
+    let checkpoint = crate::cache::read_turn_cost_checkpoint(transcript_path);
+    let cost_at_turn_start = match &checkpoint {
+        Some(c) if c.prompt_id == prompt_id => c.cost_at_turn_start,
+        _ => {
+            // New turn (or no checkpoint yet) — snapshot the current total as the
+            // new baseline so this turn's delta starts at zero.
+            crate::cache::write_turn_cost_checkpoint(
+                transcript_path,
+                &crate::cache::TurnCostCheckpoint {
+                    prompt_id: prompt_id.to_string(),
+                    cost_at_turn_start: total,
+                },
+            );
+            total
+        }
+    };
+
+    let delta = (total - cost_at_turn_start).max(0.0);
+    let currency_symbol = cost_cfg
+        .and_then(|c| c.currency_symbol.as_deref())
+        .unwrap_or("$");
+    let conversion_rate = cost_cfg.and_then(|c| c.conversion_rate).unwrap_or(1.0);
+    let converted = delta * conversion_rate;
+    let val_str = format!("{currency_symbol}{converted:.2}");
+    crate::format::render_styled_value(&val_str, Some(converted), sub_cfg, None)
+}
+
 fn is_subfield_disabled(
     sub_cfg: Option<&crate::config::SubfieldConfig>,
     cost_cfg: Option<&CostConfig>,
@@ -803,5 +869,140 @@ mod tests {
             result_default, result_explicit,
             "no-threshold config should match default"
         );
+    }
+
+    // ── render_turn_delta() tests ────────────────────────────────────────────
+
+    fn ctx_for_turn(total_cost: f64, prompt_id: &str, transcript_path: &str) -> Context {
+        Context {
+            cost: Some(Cost {
+                total_cost_usd: Some(total_cost),
+                ..Default::default()
+            }),
+            prompt_id: Some(prompt_id.to_string()),
+            transcript_path: Some(transcript_path.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_turn_delta_disabled_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let ctx = ctx_for_turn(1.00, "prompt-a", transcript.to_str().unwrap());
+        let cfg = CshipConfig {
+            cost: Some(CostConfig {
+                turn_delta: Some(CostSubfieldConfig {
+                    disabled: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(render_turn_delta(&ctx, &cfg), None);
+    }
+
+    #[test]
+    fn test_turn_delta_missing_prompt_id_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let ctx = Context {
+            cost: Some(Cost {
+                total_cost_usd: Some(1.00),
+                ..Default::default()
+            }),
+            transcript_path: Some(transcript.to_str().unwrap().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(render_turn_delta(&ctx, &CshipConfig::default()), None);
+    }
+
+    #[test]
+    fn test_turn_delta_first_render_of_a_turn_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        // No checkpoint exists yet — first render of any turn always starts at 0.00.
+        let ctx = ctx_for_turn(5.00, "prompt-a", transcript.to_str().unwrap());
+        let result = render_turn_delta(&ctx, &CshipConfig::default()).unwrap();
+        assert_eq!(result, "$0.00");
+    }
+
+    #[test]
+    fn test_turn_delta_accrues_within_the_same_prompt_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig::default();
+
+        // First render establishes the checkpoint at $5.00.
+        let ctx1 = ctx_for_turn(5.00, "prompt-a", transcript.to_str().unwrap());
+        assert_eq!(render_turn_delta(&ctx1, &cfg).unwrap(), "$0.00");
+
+        // Second render, same prompt_id, cost climbed to $5.14 → delta $0.14.
+        let ctx2 = ctx_for_turn(5.14, "prompt-a", transcript.to_str().unwrap());
+        assert_eq!(render_turn_delta(&ctx2, &cfg).unwrap(), "$0.14");
+    }
+
+    #[test]
+    fn test_turn_delta_resets_on_new_prompt_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig::default();
+
+        let ctx1 = ctx_for_turn(5.00, "prompt-a", transcript.to_str().unwrap());
+        render_turn_delta(&ctx1, &cfg).unwrap();
+        let ctx2 = ctx_for_turn(5.14, "prompt-a", transcript.to_str().unwrap());
+        render_turn_delta(&ctx2, &cfg).unwrap();
+
+        // New prompt_id → checkpoint resets to the current total, delta back to 0.00,
+        // even though the cumulative total_cost_usd never went down.
+        let ctx3 = ctx_for_turn(5.14, "prompt-b", transcript.to_str().unwrap());
+        assert_eq!(render_turn_delta(&ctx3, &cfg).unwrap(), "$0.00");
+
+        // And the new turn accrues from that new baseline.
+        let ctx4 = ctx_for_turn(5.20, "prompt-b", transcript.to_str().unwrap());
+        assert_eq!(render_turn_delta(&ctx4, &cfg).unwrap(), "$0.06");
+    }
+
+    #[test]
+    fn test_turn_delta_respects_currency_symbol_and_conversion_rate() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig {
+            cost: Some(CostConfig {
+                currency_symbol: Some("£".to_string()),
+                conversion_rate: Some(2.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ctx1 = ctx_for_turn(1.00, "prompt-a", transcript.to_str().unwrap());
+        render_turn_delta(&ctx1, &cfg).unwrap();
+        let ctx2 = ctx_for_turn(1.50, "prompt-a", transcript.to_str().unwrap());
+        // $0.50 delta * 2.0 conversion_rate = £1.00
+        assert_eq!(render_turn_delta(&ctx2, &cfg).unwrap(), "£1.00");
+    }
+
+    #[test]
+    fn test_turn_delta_warn_threshold_applies_ansi() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig {
+            cost: Some(CostConfig {
+                turn_delta: Some(CostSubfieldConfig {
+                    warn_threshold: Some(0.10),
+                    warn_style: Some("bold yellow".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ctx1 = ctx_for_turn(1.00, "prompt-a", transcript.to_str().unwrap());
+        render_turn_delta(&ctx1, &cfg).unwrap();
+        // Delta $0.20 exceeds warn_threshold $0.10 — an expensive single turn.
+        let ctx2 = ctx_for_turn(1.20, "prompt-a", transcript.to_str().unwrap());
+        let result = render_turn_delta(&ctx2, &cfg).unwrap();
+        assert!(result.contains('\x1b'), "expected warn ANSI: {result:?}");
     }
 }
