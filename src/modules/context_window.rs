@@ -401,6 +401,116 @@ pub fn render_current_usage_cache_read_input_tokens(
     )
 }
 
+/// Resolve the turn checkpoint for a context_window turn-token sub-field.
+///
+/// Shared by `render_turn_input_tokens` and `render_turn_output_tokens` — both
+/// need the same checkpoint, keyed off the same `prompt_id`, and the current
+/// cost total is passed through unused (mirroring what `cost::render_turn_delta`
+/// does with token totals) so that whichever module's render hits the new-turn
+/// case first in a given `cship` process invocation creates a checkpoint
+/// consistent with what the other expects.
+fn resolve_turn_checkpoint(
+    ctx: &Context,
+    warn_prefix: &str,
+) -> Option<crate::cache::TurnCheckpoint> {
+    let Some(prompt_id) = ctx.prompt_id.as_deref() else {
+        tracing::warn!(
+            "{warn_prefix}: prompt_id absent from context — cannot detect turn boundaries"
+        );
+        return None;
+    };
+    let Some(transcript_path) = ctx.transcript_path.as_deref() else {
+        tracing::warn!("{warn_prefix}: transcript_path absent from context");
+        return None;
+    };
+    let current_cost = ctx
+        .cost
+        .as_ref()
+        .and_then(|c| c.total_cost_usd)
+        .unwrap_or(0.0);
+    let current_input = ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_input_tokens)
+        .unwrap_or(0);
+    let current_output = ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_output_tokens)
+        .unwrap_or(0);
+    Some(crate::cache::resolve_turn_checkpoint(
+        std::path::Path::new(transcript_path),
+        prompt_id,
+        current_cost,
+        current_input,
+        current_output,
+    ))
+}
+
+/// Renders `$cship.context_window.turn_input_tokens` — input tokens accrued
+/// since the current turn started (see `resolve_turn_checkpoint`).
+pub fn render_turn_input_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
+    let cw_cfg = cfg.context_window.as_ref();
+    let sub_cfg = cw_cfg.and_then(|c| c.turn_input_tokens.as_ref());
+    if is_disabled(cfg) || sub_cfg.and_then(|c| c.disabled).unwrap_or(false) {
+        return None;
+    }
+    let total = match ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_input_tokens)
+    {
+        Some(v) => v,
+        None => {
+            tracing::warn!(
+                "cship.context_window.turn_input_tokens: total_input_tokens absent from context"
+            );
+            return None;
+        }
+    };
+    let checkpoint = resolve_turn_checkpoint(ctx, "cship.context_window.turn_input_tokens")?;
+    let delta = total.saturating_sub(checkpoint.input_tokens_at_turn_start);
+    let val_str = delta.to_string();
+    crate::format::render_styled_value(
+        &val_str,
+        Some(delta as f64),
+        sub_cfg,
+        cw_cfg.map(|c| c as &dyn crate::config::HasThresholdStyle),
+    )
+}
+
+/// Renders `$cship.context_window.turn_output_tokens` — output tokens accrued
+/// since the current turn started (see `resolve_turn_checkpoint`).
+pub fn render_turn_output_tokens(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
+    let cw_cfg = cfg.context_window.as_ref();
+    let sub_cfg = cw_cfg.and_then(|c| c.turn_output_tokens.as_ref());
+    if is_disabled(cfg) || sub_cfg.and_then(|c| c.disabled).unwrap_or(false) {
+        return None;
+    }
+    let total = match ctx
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.total_output_tokens)
+    {
+        Some(v) => v,
+        None => {
+            tracing::warn!(
+                "cship.context_window.turn_output_tokens: total_output_tokens absent from context"
+            );
+            return None;
+        }
+    };
+    let checkpoint = resolve_turn_checkpoint(ctx, "cship.context_window.turn_output_tokens")?;
+    let delta = total.saturating_sub(checkpoint.output_tokens_at_turn_start);
+    let val_str = delta.to_string();
+    crate::format::render_styled_value(
+        &val_str,
+        Some(delta as f64),
+        sub_cfg,
+        cw_cfg.map(|c| c as &dyn crate::config::HasThresholdStyle),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,5 +1320,151 @@ mod tests {
             result.contains("0k/200k"),
             "expected '0k/200k' in: {result:?}"
         );
+    }
+
+    // ── render_turn_input_tokens() / render_turn_output_tokens() tests ───────
+
+    fn ctx_for_turn(
+        total_input: u64,
+        total_output: u64,
+        prompt_id: &str,
+        transcript_path: &str,
+    ) -> Context {
+        Context {
+            context_window: Some(ContextWindow {
+                total_input_tokens: Some(total_input),
+                total_output_tokens: Some(total_output),
+                ..Default::default()
+            }),
+            prompt_id: Some(prompt_id.to_string()),
+            transcript_path: Some(transcript_path.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_turn_input_tokens_missing_prompt_id_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let ctx = Context {
+            context_window: Some(ContextWindow {
+                total_input_tokens: Some(1000),
+                ..Default::default()
+            }),
+            transcript_path: Some(transcript.to_str().unwrap().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            render_turn_input_tokens(&ctx, &CshipConfig::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn test_turn_input_tokens_first_render_of_a_turn_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let ctx = ctx_for_turn(1000, 200, "prompt-a", transcript.to_str().unwrap());
+        let result = render_turn_input_tokens(&ctx, &CshipConfig::default()).unwrap();
+        assert_eq!(result, "0");
+    }
+
+    #[test]
+    fn test_turn_input_and_output_tokens_accrue_within_the_same_prompt_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig::default();
+
+        let ctx1 = ctx_for_turn(1000, 200, "prompt-a", transcript.to_str().unwrap());
+        assert_eq!(render_turn_input_tokens(&ctx1, &cfg).unwrap(), "0");
+        assert_eq!(render_turn_output_tokens(&ctx1, &cfg).unwrap(), "0");
+
+        let ctx2 = ctx_for_turn(1300, 260, "prompt-a", transcript.to_str().unwrap());
+        assert_eq!(render_turn_input_tokens(&ctx2, &cfg).unwrap(), "300");
+        assert_eq!(render_turn_output_tokens(&ctx2, &cfg).unwrap(), "60");
+    }
+
+    #[test]
+    fn test_turn_tokens_reset_on_new_prompt_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig::default();
+
+        let ctx1 = ctx_for_turn(1000, 200, "prompt-a", transcript.to_str().unwrap());
+        render_turn_input_tokens(&ctx1, &cfg).unwrap();
+        let ctx2 = ctx_for_turn(1300, 260, "prompt-a", transcript.to_str().unwrap());
+        render_turn_input_tokens(&ctx2, &cfg).unwrap();
+
+        // New prompt_id → baseline resets to the current cumulative total.
+        let ctx3 = ctx_for_turn(1300, 260, "prompt-b", transcript.to_str().unwrap());
+        assert_eq!(render_turn_input_tokens(&ctx3, &cfg).unwrap(), "0");
+        assert_eq!(render_turn_output_tokens(&ctx3, &cfg).unwrap(), "0");
+
+        let ctx4 = ctx_for_turn(1450, 300, "prompt-b", transcript.to_str().unwrap());
+        assert_eq!(render_turn_input_tokens(&ctx4, &cfg).unwrap(), "150");
+        assert_eq!(render_turn_output_tokens(&ctx4, &cfg).unwrap(), "40");
+    }
+
+    #[test]
+    fn test_turn_tokens_shares_checkpoint_with_cost_turn_delta() {
+        // The cost and context_window turn-checkpoint resolvers must agree on the
+        // SAME baseline for the SAME prompt_id, since they read/write the same
+        // cache file. Establish the baseline via the cost side, then confirm the
+        // context_window side sees it (rather than creating its own, different one).
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let transcript_str = transcript.to_str().unwrap();
+
+        let cost_ctx = crate::context::Context {
+            cost: Some(crate::context::Cost {
+                total_cost_usd: Some(5.00),
+                ..Default::default()
+            }),
+            context_window: Some(ContextWindow {
+                total_input_tokens: Some(1000),
+                total_output_tokens: Some(200),
+                ..Default::default()
+            }),
+            prompt_id: Some("prompt-a".to_string()),
+            transcript_path: Some(transcript_str.to_string()),
+            ..Default::default()
+        };
+        crate::modules::cost::render_turn_delta(&cost_ctx, &CshipConfig::default());
+
+        // Tokens climbed under the SAME prompt_id — the context_window side must
+        // diff against the baseline the cost side already established (1000/200),
+        // not create a fresh one at the current values.
+        let cw_ctx = ctx_for_turn(1300, 260, "prompt-a", transcript_str);
+        assert_eq!(
+            render_turn_input_tokens(&cw_ctx, &CshipConfig::default()).unwrap(),
+            "300"
+        );
+        assert_eq!(
+            render_turn_output_tokens(&cw_ctx, &CshipConfig::default()).unwrap(),
+            "60"
+        );
+    }
+
+    #[test]
+    fn test_turn_input_tokens_warn_threshold_applies_ansi() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let cfg = CshipConfig {
+            context_window: Some(ContextWindowConfig {
+                turn_input_tokens: Some(ContextWindowSubfieldConfig {
+                    warn_threshold: Some(100.0),
+                    warn_style: Some("bold yellow".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ctx1 = ctx_for_turn(1000, 200, "prompt-a", transcript.to_str().unwrap());
+        render_turn_input_tokens(&ctx1, &cfg).unwrap();
+        // Delta of 300 exceeds warn_threshold 100 — a token-heavy single turn.
+        let ctx2 = ctx_for_turn(1300, 260, "prompt-a", transcript.to_str().unwrap());
+        let result = render_turn_input_tokens(&ctx2, &cfg).unwrap();
+        assert!(result.contains('\x1b'), "expected warn ANSI: {result:?}");
     }
 }

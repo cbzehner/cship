@@ -205,6 +205,12 @@ pub struct ContextWindowConfig {
     pub current_usage_cache_creation_input_tokens: Option<SubfieldConfig>,
     pub current_usage_cache_read_input_tokens: Option<SubfieldConfig>,
     pub used_tokens: Option<SubfieldConfig>,
+    /// `[cship.context_window.turn_input_tokens]` / `[cship.context_window.turn_output_tokens]` —
+    /// input/output tokens accrued since the current turn started (detected via
+    /// `prompt_id`, same mechanism as `[cship.cost.turn_delta]`, sharing its
+    /// checkpoint). Resets to `0` the moment a new prompt is submitted.
+    pub turn_input_tokens: Option<SubfieldConfig>,
+    pub turn_output_tokens: Option<SubfieldConfig>,
 }
 
 impl HasThresholdStyle for ContextWindowConfig {
