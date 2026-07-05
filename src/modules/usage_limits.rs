@@ -386,9 +386,9 @@ fn data_from_stdin_rate_limits(ctx: &Context) -> Option<UsageLimitsData> {
 /// - `{remaining}` — percentage remaining as integer (e.g. `"77"`)
 /// - `{reset}` — time-until-reset string (e.g. `"4h12m"`)
 /// - `{reset_at}` — absolute local reset time (e.g. `"7:42 PM"` or `"Mon 9:00 AM"`)
-/// - `{pace}` — magnitude-staged, independently-colored pace glyph + signed percentage
+/// - `{pace}` — magnitude-staged, independently-colored pace glyph + unsigned percentage
 ///   (e.g. `"⇡8%"` ahead-of-pace, `"⇣12%"` behind-pace, `"·1%"` on-track, `"?"` unknown).
-///   See `format_staged_pace`.
+///   Unsigned because the glyph itself already encodes direction. See `format_staged_pace`.
 /// - `{eta}` — `"runs out in 4h12m"` if the current consumption rate would exceed
 ///   100% before the window resets, otherwise `"lasts until reset"`. See `format_eta`.
 ///
@@ -725,9 +725,11 @@ fn format_pace(pace: Option<f64>) -> String {
 const PACE_ON_TRACK_CUTOFF: f64 = 2.0;
 const PACE_FAR_CUTOFF: f64 = 12.0;
 
-/// Render `{pace}` as a magnitude-scaled glyph + signed percentage, independently
+/// Render `{pace}` as a magnitude-scaled glyph + unsigned percentage, independently
 /// colored by how far off pace usage is: `·` on-track (within 2 points), `⇡`/`⇣`
 /// slightly ahead/behind (within 12 points), `⇈`/`⇊` far ahead/behind (beyond 12).
+/// Unsigned because the glyph already encodes direction — pairing it with a signed
+/// number too is redundant and reads as self-contradicting (e.g. `⇡-5%`).
 ///
 /// "Ahead of pace" means usage is running ahead of the expected linear-consumption
 /// rate — burning budget faster than time is passing (CodexBar calls this "in
@@ -742,8 +744,12 @@ fn format_staged_pace(pace: Option<f64>, cfg: &UsageLimitsConfig) -> String {
     let Some(p) = pace else {
         return "?".to_string();
     };
-    let signed = format_pace(Some(p));
     let magnitude = p.abs();
+    // Unsigned — the glyph itself already encodes direction (⇡/⇈ ahead, ⇣/⇊
+    // behind, · on-track); pairing it with a signed number too is redundant and,
+    // worse, self-contradicting to read at a glance ("⇡-5%" looks like a
+    // mismatch even though both are describing the same thing correctly).
+    let magnitude_str = format!("{:.0}%", magnitude.round());
 
     let (glyph, style): (&str, Option<&str>) = if magnitude <= PACE_ON_TRACK_CUTOFF {
         (
@@ -778,7 +784,7 @@ fn format_staged_pace(pace: Option<f64>, cfg: &UsageLimitsConfig) -> String {
         }
     };
 
-    crate::ansi::mark_segment(style, &format!("{glyph}{signed}"))
+    crate::ansi::mark_segment(style, &format!("{glyph}{magnitude_str}"))
 }
 
 /// Render `{eta}`: a projection of whether usage will exhaust the window's 100%
@@ -1974,10 +1980,10 @@ mod tests {
         let result = format_output(&data, &cfg);
         // {pace} now renders as a mark_segment-wrapped glyph+percentage (see
         // format_staged_pace), so the literal "pace:+" prefix no longer appears —
-        // the marker bytes sit between "pace:" and the glyph. The signed value
-        // itself is still present in plain text.
+        // the marker bytes sit between "pace:" and the glyph. The magnitude is
+        // unsigned (the glyph itself encodes direction).
         assert!(
-            result.contains("+20%"),
+            result.contains("20%"),
             "expected positive pace value in: {result:?}"
         );
         assert!(result.contains("5h 30%"), "expected 5h 30% in: {result:?}");
@@ -2018,7 +2024,11 @@ mod tests {
             result.contains('\u{b7}'),
             "expected on-track dot: {result:?}"
         );
-        assert!(result.contains("+1%"));
+        assert!(
+            result.contains("1%"),
+            "expected unsigned magnitude: {result:?}"
+        );
+        assert!(!result.contains('+'), "sign should be dropped: {result:?}");
     }
 
     #[test]
@@ -2027,7 +2037,11 @@ mod tests {
         let cfg = UsageLimitsConfig::default();
         let result = format_staged_pace(Some(-8.0), &cfg);
         assert!(result.contains('\u{21e1}'), "expected ⇡: {result:?}");
-        assert!(result.contains("-8%"));
+        assert!(
+            result.contains("8%"),
+            "expected unsigned magnitude: {result:?}"
+        );
+        assert!(!result.contains('-'), "sign should be dropped: {result:?}");
     }
 
     #[test]
