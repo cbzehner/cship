@@ -389,6 +389,9 @@ fn data_from_stdin_rate_limits(ctx: &Context) -> Option<UsageLimitsData> {
 /// - `{pace}` — magnitude-staged, independently-colored pace glyph + unsigned percentage
 ///   (e.g. `"⇡8%"` ahead-of-pace, `"⇣12%"` behind-pace, `"·1%"` on-track, `"?"` unknown).
 ///   Unsigned because the glyph itself already encodes direction. See `format_staged_pace`.
+/// - `{pace_word}` — the same classification `{pace}` uses, spelled out: `"ahead"`,
+///   `"behind"`, `"on track"`, or `"?"` when unknown. For format strings that want
+///   the direction stated in words alongside (or instead of) the glyph. See `pace_word`.
 /// - `{eta}` — `"runs out in 4h12m"` if the current consumption rate would exceed
 ///   100% before the window resets, otherwise `"lasts until reset"`. See `format_eta`.
 ///
@@ -413,20 +416,18 @@ fn format_output(data: &UsageLimitsData, cfg: &UsageLimitsConfig) -> String {
     let five_h_remaining = format!("{:.0}", (100.0 - data.five_hour_pct).max(0.0));
     let five_h_reset = format_reset(five_h_epoch, now);
     let five_h_reset_at = format_reset_at(five_h_epoch, now);
-    let five_h_pace = format_staged_pace(
-        calculate_pace(data.five_hour_pct, five_h_epoch, FIVE_HOUR_SECS, now),
-        cfg,
-    );
+    let five_h_pace_value = calculate_pace(data.five_hour_pct, five_h_epoch, FIVE_HOUR_SECS, now);
+    let five_h_pace = format_staged_pace(five_h_pace_value, cfg);
+    let five_h_pace_word = pace_word(five_h_pace_value);
     let five_h_eta = format_eta(data.five_hour_pct, five_h_epoch, FIVE_HOUR_SECS, now);
 
     let seven_d_pct = format!("{:.0}", data.seven_day_pct);
     let seven_d_remaining = format!("{:.0}", (100.0 - data.seven_day_pct).max(0.0));
     let seven_d_reset = format_reset(seven_d_epoch, now);
     let seven_d_reset_at = format_reset_at(seven_d_epoch, now);
-    let seven_d_pace = format_staged_pace(
-        calculate_pace(data.seven_day_pct, seven_d_epoch, SEVEN_DAY_SECS, now),
-        cfg,
-    );
+    let seven_d_pace_value = calculate_pace(data.seven_day_pct, seven_d_epoch, SEVEN_DAY_SECS, now);
+    let seven_d_pace = format_staged_pace(seven_d_pace_value, cfg);
+    let seven_d_pace_word = pace_word(seven_d_pace_value);
     let seven_d_eta = format_eta(data.seven_day_pct, seven_d_epoch, SEVEN_DAY_SECS, now);
 
     let five_h_fmt = cfg
@@ -444,6 +445,7 @@ fn format_output(data: &UsageLimitsData, cfg: &UsageLimitsConfig) -> String {
         .replace("{reset}", &five_h_reset)
         .replace("{reset_at}", &five_h_reset_at)
         .replace("{pace}", &five_h_pace)
+        .replace("{pace_word}", five_h_pace_word)
         .replace("{eta}", &five_h_eta);
     let seven_d_part = seven_d_fmt
         .replace("{pct}", &seven_d_pct)
@@ -451,6 +453,7 @@ fn format_output(data: &UsageLimitsData, cfg: &UsageLimitsConfig) -> String {
         .replace("{reset}", &seven_d_reset)
         .replace("{reset_at}", &seven_d_reset_at)
         .replace("{pace}", &seven_d_pace)
+        .replace("{pace_word}", seven_d_pace_word)
         .replace("{eta}", &seven_d_eta);
 
     let mut parts: Vec<String> = vec![five_h_part, seven_d_part];
@@ -785,6 +788,25 @@ fn format_staged_pace(pace: Option<f64>, cfg: &UsageLimitsConfig) -> String {
     };
 
     crate::ansi::mark_segment(style, &format!("{glyph}{magnitude_str}"))
+}
+
+/// Render `{pace_word}`: the same on-track/ahead/behind classification
+/// `format_staged_pace` uses for its glyph, spelled out as a plain word —
+/// for format strings that want the direction stated rather than inferred
+/// from an arrow (e.g. `"{pace} {pace_word}"` → `"⇡5% ahead"`).
+/// Uses the same `PACE_ON_TRACK_CUTOFF` threshold as the glyph, so the two
+/// never disagree about what counts as "on track".
+fn pace_word(pace: Option<f64>) -> &'static str {
+    let Some(p) = pace else {
+        return "?";
+    };
+    if p.abs() <= PACE_ON_TRACK_CUTOFF {
+        "on track"
+    } else if p < 0.0 {
+        "ahead"
+    } else {
+        "behind"
+    }
 }
 
 /// Render `{eta}`: a projection of whether usage will exhaust the window's 100%
@@ -2105,6 +2127,44 @@ mod tests {
             after.contains("32m"),
             "text after the pace segment must re-establish the outer (green) style: {painted:?}"
         );
+    }
+
+    // ── pace_word() tests ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_pace_word_none_returns_question_mark() {
+        assert_eq!(pace_word(None), "?");
+    }
+
+    #[test]
+    fn test_pace_word_on_track_within_cutoff() {
+        assert_eq!(pace_word(Some(2.0)), "on track");
+        assert_eq!(pace_word(Some(-2.0)), "on track");
+    }
+
+    #[test]
+    fn test_pace_word_ahead_for_negative_pace() {
+        assert_eq!(pace_word(Some(-8.0)), "ahead");
+    }
+
+    #[test]
+    fn test_pace_word_behind_for_positive_pace() {
+        assert_eq!(pace_word(Some(8.0)), "behind");
+    }
+
+    #[test]
+    fn test_pace_word_agrees_with_format_staged_pace_on_track_boundary() {
+        // Same PACE_ON_TRACK_CUTOFF backs both — they must never disagree about
+        // what counts as on-track.
+        let cfg = UsageLimitsConfig::default();
+        for pace in [-2.0, 2.0, -2.01, 2.01] {
+            let is_dot = format_staged_pace(Some(pace), &cfg).contains('\u{b7}');
+            let is_word_on_track = pace_word(Some(pace)) == "on track";
+            assert_eq!(
+                is_dot, is_word_on_track,
+                "pace={pace}: glyph and word disagree on on-track classification"
+            );
+        }
     }
 
     // ── format_eta() tests ───────────────────────────────────────────────────
