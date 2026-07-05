@@ -347,7 +347,8 @@ mod tests {
 
     #[test]
     fn test_render_line_literal_and_native_concatenated_without_extra_space() {
-        // Verifies AC6 behavior: "in: " + "15234" = "in: 15234" (no double space)
+        // Verifies AC6 behavior: "in: " + "15.2k" = "in: 15.2k" (no double space).
+        // total_input_tokens renders humanized (see context_window::humanize_token_count).
         use crate::context::{Context, ContextWindow};
         let ctx = Context {
             context_window: Some(ContextWindow {
@@ -358,7 +359,7 @@ mod tests {
         };
         let cfg = CshipConfig::default();
         let result = render_line("in: $cship.context_window.total_input_tokens", &ctx, &cfg);
-        assert_eq!(result, "in: 15234");
+        assert_eq!(result, "in: 15.2k");
     }
 
     #[test]

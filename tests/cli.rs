@@ -468,12 +468,12 @@ fn test_context_window_total_tokens_render_correctly() {
     let tokens: Vec<&str> = stdout.split_whitespace().collect();
     assert_eq!(tokens.len(), 2, "expected 2 tokens: {stdout:?}");
     assert_eq!(
-        tokens[0], "15234",
-        "expected total_input_tokens: {stdout:?}"
+        tokens[0], "15.2k",
+        "expected humanized total_input_tokens: {stdout:?}"
     );
     assert_eq!(
-        tokens[1], "4521",
-        "expected total_output_tokens: {stdout:?}"
+        tokens[1], "4.5k",
+        "expected humanized total_output_tokens: {stdout:?}"
     );
 }
 
@@ -1053,13 +1053,13 @@ fn test_vim_format_conditional_present_renders_value() {
 fn test_literal_text_in_lines_preserved() {
     let json = std::fs::read_to_string("tests/fixtures/sample_input_full.json").unwrap();
     // literal_text.toml: lines = ["in: $cship.context_window.total_input_tokens"]
-    // sample_input_full.json: total_input_tokens = 15234
+    // sample_input_full.json: total_input_tokens = 15234, humanized to "15.2k"
     cship()
         .args(["--config", "tests/fixtures/literal_text.toml"])
         .write_stdin(json)
         .assert()
         .success()
-        .stdout(predicate::str::contains("in: 15234"));
+        .stdout(predicate::str::contains("in: 15.2k"));
 }
 
 // ── Story 2.4: stdin rate_limits CLI integration test ─────────────────────
