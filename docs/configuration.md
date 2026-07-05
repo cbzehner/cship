@@ -605,6 +605,35 @@ format         = "cache {symbol} {elapsed}"
 
 ---
 
+## `[cship.cache_hit_ratio]` — Prompt-Cache Hit Ratio
+
+Shows what fraction of this render's input tokens were served from Anthropic's prompt cache (`cache_read_input_tokens`) versus processed fresh (`input_tokens`), as a percentage. This is the token-level companion to `cache_freshness`'s time-level signal: a healthy session sits at 90%+ almost continuously, so the *level* isn't the point — a sudden drop is. A drop means something just dumped a lot of fresh content into the prompt or busted the cache: a large file read, a broad grep, a model/effort switch, `/compact`, or the first turn after an idle gap long enough for the cache to expire.
+
+Unlike most modules' ascending thresholds (higher = worse), this one is descending (lower = worse) — the same negate-the-comparison technique `[cship.context_window.remaining_percentage]`'s `invert_threshold` uses elsewhere in this codebase.
+
+**Token:** `$cship.cache_hit_ratio`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `disabled` | `bool` | `false` | Hide this module |
+| `style` | `string` | `"dimmed"` | Style when the ratio is healthy (above `warn_threshold`) — deliberately quiet, since this is the steady state and the drop below it is the actual signal |
+| `warn_threshold` | `float` | `90` | Ratio % at or below which style switches to `warn_style` |
+| `warn_style` | `string` | `"yellow"` | Style at warn level |
+| `critical_threshold` | `float` | `70` | Ratio % at or below which style switches to `critical_style` (checked before `warn_threshold`) |
+| `critical_style` | `string` | `"bold red"` | Style at critical level |
+| `format` | `string` | `"cache-hit {pct}%"` | Format string. Placeholder: `{pct}` (integer percentage) |
+
+Renders nothing (`None`) when `context_window.current_usage` is absent from stdin (no API call yet this session) or when both `cache_read_input_tokens` and `input_tokens` are zero.
+
+```toml
+[cship.cache_hit_ratio]
+format         = "hit {pct}%"
+warn_threshold = 85
+critical_style = "bold red underline"
+```
+
+---
+
 ## `[cship.starship_prompt]` — Full Starship Prompt
 
 Renders your entire Starship-configured prompt in a single call. Unlike per-module passthrough (e.g., `$directory`, `$git_branch`), this token invokes `starship prompt` to produce the complete rendered prompt with all configured modules.
