@@ -398,6 +398,11 @@ The sub-tokens let you place sections independently in your `lines` layout — e
 | `critical_threshold` | `float` | — | % at which style switches to `critical_style` |
 | `critical_style` | `string` | `"bold red"` | Style at critical level |
 | `ttl` | `integer` | `60` | Cache refresh interval in seconds. Increase to reduce API pressure when running multiple concurrent sessions. |
+| `pace_on_track_style` | `string` | `"dimmed"` | Style for `{pace}` in `five_hour_format`/`seven_day_format` when usage is within 2 points of the expected linear-consumption rate |
+| `pace_slight_ahead_style` | `string` | `"yellow"` | Style for `{pace}` when ahead of pace (consuming faster than time is passing) by more than 2 but at most 12 points |
+| `pace_far_ahead_style` | `string` | `"bold red"` | Style for `{pace}` when ahead of pace by more than 12 points |
+| `pace_slight_behind_style` | `string` | `"green"` | Style for `{pace}` when behind pace (headroom) by more than 2 but at most 12 points |
+| `pace_far_behind_style` | `string` | `"bold green"` | Style for `{pace}` when behind pace by more than 12 points |
 
 **Placeholders** (available in all `*_format` strings):
 
@@ -407,7 +412,8 @@ The sub-tokens let you place sections independently in your `lines` layout — e
 | `{remaining}` | Percentage remaining as integer (e.g. `77`) |
 | `{reset}` | Time-until-reset string (e.g. `4h12m`) |
 | `{reset_at}` | Absolute local reset time — clock-only if today (e.g. `7:42 PM`), weekday-prefixed otherwise (e.g. `Mon 9:00 AM`); `?` if unknown, `now` if already past |
-| `{pace}` | Signed headroom vs linear consumption — `+20%` (under pace), `-15%` (over pace), or `?` when unknown |
+| `{pace}` | Magnitude-staged, independently-colored glyph + signed headroom vs. linear consumption: `·+1%` on-track (within 2 points), `⇡-8%`/`⇣+8%` slightly ahead/behind (within 12 points), `⇈-20%`/`⇊+20%` far ahead/behind (beyond 12 points), or plain `?` when unknown. "Ahead of pace" means consuming budget faster than time is passing; "behind pace" is headroom. Colors are configurable via the `pace_*_style` fields above; the 2/12-point tier cutoffs are fixed. |
+| `{eta}` | `"runs out in 4h12m"` if the current consumption rate would exceed 100% before the window resets, `"lasts until reset"` otherwise, or `?` if the reset time is unknown or already past |
 
 **Placeholders specific to `extra_usage_format`** (the standard `{remaining}` percentage placeholder does **not** apply here — use `{remaining_credits}` instead):
 
@@ -422,17 +428,21 @@ The sub-tokens let you place sections independently in your `lines` layout — e
 
 ```toml
 [cship.usage_limits]
-ttl                = 300       # 5 minutes; increase if you run many concurrent sessions
-five_hour_format   = "5h {pct}% resets at {reset_at} ({reset})"
-seven_day_format   = "7d {pct}% resets at {reset_at} ({reset})"
-opus_format        = "opus {pct}%"
-sonnet_format      = "sonnet {pct}%"
-extra_usage_format = "{active} extra {pct}% (${used}/${limit})"
-separator          = " | "
-warn_threshold     = 70.0
-warn_style         = "bold yellow"
-critical_threshold = 90.0
-critical_style     = "bold red"
+ttl                     = 300       # 5 minutes; increase if you run many concurrent sessions
+five_hour_format        = "5h {pct}% ({pace}, {eta}) resets at {reset_at} ({reset})"
+seven_day_format        = "7d {pct}% ({pace}) resets at {reset_at} ({reset})"
+opus_format             = "opus {pct}%"
+sonnet_format           = "sonnet {pct}%"
+extra_usage_format      = "{active} extra {pct}% (${used}/${limit})"
+separator               = " | "
+warn_threshold          = 70.0
+warn_style              = "bold yellow"
+critical_threshold      = 90.0
+critical_style          = "bold red"
+pace_slight_ahead_style = "yellow"
+pace_far_ahead_style    = "bold red"
+pace_slight_behind_style = "green"
+pace_far_behind_style   = "bold green"
 ```
 
 ### Composing with sub-tokens

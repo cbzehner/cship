@@ -188,6 +188,29 @@ fn apply_threshold(content: &str, data: &UsageLimitsData, cfg: &CshipConfig) -> 
     )
 }
 
+/// Like `apply_threshold`, but `content` may contain `ansi::mark_segment` markers
+/// (used by the staged `{pace}` glyph — see `format_staged_pace`). Marked segments
+/// keep their own independent style instead of being overwritten by the outer
+/// threshold color; see `ansi::paint_marked_segments` for why naive nesting breaks.
+fn apply_threshold_marked(content: &str, data: &UsageLimitsData, cfg: &CshipConfig) -> String {
+    let ul_cfg = cfg.usage_limits.as_ref();
+    let standard_max = data.five_hour_pct.max(data.seven_day_pct);
+    let pct = if standard_max > 0.0 {
+        standard_max
+    } else {
+        data.extra_usage_utilization.unwrap_or(0.0)
+    };
+    let outer_style = crate::ansi::resolve_threshold_style(
+        Some(pct),
+        ul_cfg.and_then(|c| c.style.as_deref()),
+        ul_cfg.and_then(|c| c.warn_threshold),
+        ul_cfg.and_then(|c| c.warn_style.as_deref()),
+        ul_cfg.and_then(|c| c.critical_threshold),
+        ul_cfg.and_then(|c| c.critical_style.as_deref()),
+    );
+    crate::ansi::paint_marked_segments(content, outer_style)
+}
+
 /// Render the usage limits module.
 ///
 /// On Pro/Max plans this is the full 5h + 7d (+ optional per-model + optional extra)
@@ -203,7 +226,7 @@ pub fn render(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
     } else {
         format_output(&data, ul_cfg)
     };
-    Some(apply_threshold(&content, &data, cfg))
+    Some(apply_threshold_marked(&content, &data, cfg))
 }
 
 /// Render only the per-model breakdown (opus, sonnet, cowork, oauth_apps).
@@ -363,7 +386,11 @@ fn data_from_stdin_rate_limits(ctx: &Context) -> Option<UsageLimitsData> {
 /// - `{remaining}` — percentage remaining as integer (e.g. `"77"`)
 /// - `{reset}` — time-until-reset string (e.g. `"4h12m"`)
 /// - `{reset_at}` — absolute local reset time (e.g. `"7:42 PM"` or `"Mon 9:00 AM"`)
-/// - `{pace}` — signed pace string (e.g. `"+20%"`, `"-15%"`, `"?"`)
+/// - `{pace}` — magnitude-staged, independently-colored pace glyph + signed percentage
+///   (e.g. `"⇡8%"` ahead-of-pace, `"⇣12%"` behind-pace, `"·1%"` on-track, `"?"` unknown).
+///   See `format_staged_pace`.
+/// - `{eta}` — `"runs out in 4h12m"` if the current consumption rate would exceed
+///   100% before the window resets, otherwise `"lasts until reset"`. See `format_eta`.
 ///
 /// Per-model breakdowns (opus, sonnet, cowork, oauth_apps) are appended when
 /// the API returns non-null data. Extra usage is appended when enabled.
@@ -386,23 +413,21 @@ fn format_output(data: &UsageLimitsData, cfg: &UsageLimitsConfig) -> String {
     let five_h_remaining = format!("{:.0}", (100.0 - data.five_hour_pct).max(0.0));
     let five_h_reset = format_reset(five_h_epoch, now);
     let five_h_reset_at = format_reset_at(five_h_epoch, now);
-    let five_h_pace = format_pace(calculate_pace(
-        data.five_hour_pct,
-        five_h_epoch,
-        FIVE_HOUR_SECS,
-        now,
-    ));
+    let five_h_pace = format_staged_pace(
+        calculate_pace(data.five_hour_pct, five_h_epoch, FIVE_HOUR_SECS, now),
+        cfg,
+    );
+    let five_h_eta = format_eta(data.five_hour_pct, five_h_epoch, FIVE_HOUR_SECS, now);
 
     let seven_d_pct = format!("{:.0}", data.seven_day_pct);
     let seven_d_remaining = format!("{:.0}", (100.0 - data.seven_day_pct).max(0.0));
     let seven_d_reset = format_reset(seven_d_epoch, now);
     let seven_d_reset_at = format_reset_at(seven_d_epoch, now);
-    let seven_d_pace = format_pace(calculate_pace(
-        data.seven_day_pct,
-        seven_d_epoch,
-        SEVEN_DAY_SECS,
-        now,
-    ));
+    let seven_d_pace = format_staged_pace(
+        calculate_pace(data.seven_day_pct, seven_d_epoch, SEVEN_DAY_SECS, now),
+        cfg,
+    );
+    let seven_d_eta = format_eta(data.seven_day_pct, seven_d_epoch, SEVEN_DAY_SECS, now);
 
     let five_h_fmt = cfg
         .five_hour_format
@@ -418,13 +443,15 @@ fn format_output(data: &UsageLimitsData, cfg: &UsageLimitsConfig) -> String {
         .replace("{remaining}", &five_h_remaining)
         .replace("{reset}", &five_h_reset)
         .replace("{reset_at}", &five_h_reset_at)
-        .replace("{pace}", &five_h_pace);
+        .replace("{pace}", &five_h_pace)
+        .replace("{eta}", &five_h_eta);
     let seven_d_part = seven_d_fmt
         .replace("{pct}", &seven_d_pct)
         .replace("{remaining}", &seven_d_remaining)
         .replace("{reset}", &seven_d_reset)
         .replace("{reset_at}", &seven_d_reset_at)
-        .replace("{pace}", &seven_d_pace);
+        .replace("{pace}", &seven_d_pace)
+        .replace("{eta}", &seven_d_eta);
 
     let mut parts: Vec<String> = vec![five_h_part, seven_d_part];
 
@@ -691,6 +718,100 @@ fn format_pace(pace: Option<f64>) -> String {
     }
 }
 
+/// Tier cutoffs (in `calculate_pace` points) for `{pace}`'s magnitude glyph, mirroring
+/// steipete/CodexBar's on/off-track bucketing. Fixed rather than configurable — tuning
+/// two numeric cutoffs has little practical value for a personal statusline; only the
+/// resulting colors (`pace_*_style` config fields) are worth exposing.
+const PACE_ON_TRACK_CUTOFF: f64 = 2.0;
+const PACE_FAR_CUTOFF: f64 = 12.0;
+
+/// Render `{pace}` as a magnitude-scaled glyph + signed percentage, independently
+/// colored by how far off pace usage is: `·` on-track (within 2 points), `⇡`/`⇣`
+/// slightly ahead/behind (within 12 points), `⇈`/`⇊` far ahead/behind (beyond 12).
+///
+/// "Ahead of pace" means usage is running ahead of the expected linear-consumption
+/// rate — burning budget faster than time is passing (CodexBar calls this "in
+/// deficit"); `calculate_pace` returns a negative value for this case. "Behind
+/// pace" is the reverse — under budget relative to elapsed time ("in reserve"),
+/// a positive value.
+///
+/// The glyph+percentage is wrapped via `ansi::mark_segment` so its color survives
+/// being embedded inside the outer threshold-styled line — see
+/// `ansi::paint_marked_segments` for why plain nested ANSI would not.
+fn format_staged_pace(pace: Option<f64>, cfg: &UsageLimitsConfig) -> String {
+    let Some(p) = pace else {
+        return "?".to_string();
+    };
+    let signed = format_pace(Some(p));
+    let magnitude = p.abs();
+
+    let (glyph, style): (&str, Option<&str>) = if magnitude <= PACE_ON_TRACK_CUTOFF {
+        (
+            "\u{b7}",
+            cfg.pace_on_track_style.as_deref().or(Some("dimmed")),
+        )
+    } else if p < 0.0 {
+        // negative = ahead of pace = deficit
+        if magnitude <= PACE_FAR_CUTOFF {
+            (
+                "\u{21e1}",
+                cfg.pace_slight_ahead_style.as_deref().or(Some("yellow")),
+            )
+        } else {
+            (
+                "\u{21c8}",
+                cfg.pace_far_ahead_style.as_deref().or(Some("bold red")),
+            )
+        }
+    } else {
+        // positive = behind pace = reserve
+        if magnitude <= PACE_FAR_CUTOFF {
+            (
+                "\u{21e3}",
+                cfg.pace_slight_behind_style.as_deref().or(Some("green")),
+            )
+        } else {
+            (
+                "\u{21ca}",
+                cfg.pace_far_behind_style.as_deref().or(Some("bold green")),
+            )
+        }
+    };
+
+    crate::ansi::mark_segment(style, &format!("{glyph}{signed}"))
+}
+
+/// Render `{eta}`: a projection of whether usage will exhaust the window's 100%
+/// before it resets, at the current linear consumption rate.
+///
+/// Returns `"runs out in <duration>"` when the projected exhaustion time is before
+/// `resets_at_epoch`, `"lasts until reset"` when it either won't be reached or no
+/// usage has accrued yet, and `"?"` when the reset time is unknown or already past
+/// (mirrors `format_reset`/`format_pace`'s handling of those cases).
+fn format_eta(used_pct: f64, resets_at_epoch: Option<u64>, window_secs: u64, now: u64) -> String {
+    let Some(reset) = resets_at_epoch else {
+        return "?".to_string();
+    };
+    if reset <= now {
+        return "?".to_string();
+    }
+    let remaining_secs = reset - now;
+    let elapsed_secs = window_secs.saturating_sub(remaining_secs);
+    if elapsed_secs == 0 || used_pct <= 0.0 {
+        return "lasts until reset".to_string();
+    }
+
+    let rate_per_sec = used_pct / elapsed_secs as f64;
+    let remaining_pct = (100.0 - used_pct).max(0.0);
+    let secs_to_limit = (remaining_pct / rate_per_sec).round() as u64;
+
+    if secs_to_limit >= remaining_secs {
+        "lasts until reset".to_string()
+    } else {
+        format!("runs out in {}", format_remaining_secs(secs_to_limit))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,6 +1046,57 @@ mod tests {
         assert!(
             result.contains('\x1b'),
             "expected ANSI codes for critical: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_render_pace_segment_independently_styled_and_outer_style_resumes() {
+        // End-to-end regression test for the ANSI-nesting bug: `{pace}` renders
+        // with its own stage-resolved style (independent of the outer warn/critical
+        // threshold color), and text after the pace segment must still carry the
+        // outer style rather than reverting to terminal default.
+        use crate::context::{RateLimitPeriod, RateLimits};
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("test.jsonl");
+        let ctx = Context {
+            transcript_path: Some(transcript.to_str().unwrap().to_string()),
+            rate_limits: Some(RateLimits {
+                // 30% used, way ahead of a ~50%-elapsed window → far ahead of pace (deficit)
+                five_hour: Some(RateLimitPeriod {
+                    used_percentage: Some(65.0),
+                    resets_at: Some(now_epoch() + 9000),
+                }),
+                seven_day: Some(RateLimitPeriod {
+                    used_percentage: Some(10.0),
+                    resets_at: Some(9_999_999_999),
+                }),
+            }),
+            ..Default::default()
+        };
+        let cfg = CshipConfig {
+            usage_limits: Some(UsageLimitsConfig {
+                five_hour_format: Some("5h {pct}% ({pace}) done".into()),
+                seven_day_format: Some("7d {pct}%".into()),
+                warn_threshold: Some(60.0),
+                warn_style: Some("yellow".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = render(&ctx, &cfg).unwrap();
+        // Literal text after the pace segment ("done") must still be present and
+        // must carry the outer (yellow, 33) style, not fall back to unstyled text.
+        // Split after the pace value itself ("15%"), not the literal ")" — the
+        // outer style's escape code precedes ")" since ")" is the first character
+        // of the resumed outer-styled segment.
+        let after_pace = result.split("15%").nth(1).unwrap();
+        assert!(
+            after_pace.contains("33m"),
+            "outer warn style must resume after the marked pace segment: {result:?}"
+        );
+        assert!(
+            result.contains("done"),
+            "trailing literal text preserved: {result:?}"
         );
     }
 
@@ -1800,9 +1972,13 @@ mod tests {
             ..Default::default()
         };
         let result = format_output(&data, &cfg);
+        // {pace} now renders as a mark_segment-wrapped glyph+percentage (see
+        // format_staged_pace), so the literal "pace:+" prefix no longer appears —
+        // the marker bytes sit between "pace:" and the glyph. The signed value
+        // itself is still present in plain text.
         assert!(
-            result.contains("pace:+"),
-            "expected positive pace in: {result:?}"
+            result.contains("+20%"),
+            "expected positive pace value in: {result:?}"
         );
         assert!(result.contains("5h 30%"), "expected 5h 30% in: {result:?}");
     }
@@ -1824,6 +2000,142 @@ mod tests {
             result.contains("pace:?"),
             "expected ? for unknown pace in: {result:?}"
         );
+    }
+
+    // ── format_staged_pace() tests ───────────────────────────────────────────
+
+    #[test]
+    fn test_staged_pace_none_returns_plain_unmarked_question_mark() {
+        let cfg = UsageLimitsConfig::default();
+        assert_eq!(format_staged_pace(None, &cfg), "?");
+    }
+
+    #[test]
+    fn test_staged_pace_on_track_uses_dot_glyph() {
+        let cfg = UsageLimitsConfig::default();
+        let result = format_staged_pace(Some(1.0), &cfg);
+        assert!(
+            result.contains('\u{b7}'),
+            "expected on-track dot: {result:?}"
+        );
+        assert!(result.contains("+1%"));
+    }
+
+    #[test]
+    fn test_staged_pace_slight_ahead_uses_single_up_arrow() {
+        // negative pace, magnitude 8 (> 2, <= 12) → slightly ahead of pace (deficit)
+        let cfg = UsageLimitsConfig::default();
+        let result = format_staged_pace(Some(-8.0), &cfg);
+        assert!(result.contains('\u{21e1}'), "expected ⇡: {result:?}");
+        assert!(result.contains("-8%"));
+    }
+
+    #[test]
+    fn test_staged_pace_far_ahead_uses_double_up_arrow() {
+        // negative pace, magnitude 20 (> 12) → far ahead of pace (deficit)
+        let cfg = UsageLimitsConfig::default();
+        let result = format_staged_pace(Some(-20.0), &cfg);
+        assert!(result.contains('\u{21c8}'), "expected ⇈: {result:?}");
+    }
+
+    #[test]
+    fn test_staged_pace_slight_behind_uses_single_down_arrow() {
+        // positive pace, magnitude 8 → slightly behind pace (reserve)
+        let cfg = UsageLimitsConfig::default();
+        let result = format_staged_pace(Some(8.0), &cfg);
+        assert!(result.contains('\u{21e3}'), "expected ⇣: {result:?}");
+    }
+
+    #[test]
+    fn test_staged_pace_far_behind_uses_double_down_arrow() {
+        // positive pace, magnitude 20 → far behind pace (reserve)
+        let cfg = UsageLimitsConfig::default();
+        let result = format_staged_pace(Some(20.0), &cfg);
+        assert!(result.contains('\u{21ca}'), "expected ⇊: {result:?}");
+    }
+
+    #[test]
+    fn test_staged_pace_boundary_values_are_inclusive() {
+        let cfg = UsageLimitsConfig::default();
+        // Exactly at the on-track cutoff → still on-track (dot), not slight.
+        assert!(format_staged_pace(Some(2.0), &cfg).contains('\u{b7}'));
+        // Exactly at the far cutoff → still "slight", not "far".
+        assert!(format_staged_pace(Some(12.0), &cfg).contains('\u{21e3}'));
+        assert!(!format_staged_pace(Some(12.0), &cfg).contains('\u{21ca}'));
+    }
+
+    #[test]
+    fn test_staged_pace_custom_style_overrides_default() {
+        let cfg = UsageLimitsConfig {
+            pace_far_ahead_style: Some("bg:#ff0000".into()),
+            ..Default::default()
+        };
+        let result = format_staged_pace(Some(-20.0), &cfg);
+        assert!(
+            result.contains("bg:#ff0000"),
+            "expected custom style embedded in marker: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_staged_pace_result_survives_marked_painting() {
+        // End-to-end: the marker produced by format_staged_pace must actually
+        // paint distinctly from surrounding outer-styled text once processed by
+        // ansi::paint_marked_segments, and text after it must keep the outer style.
+        let cfg = UsageLimitsConfig::default();
+        let pace = format_staged_pace(Some(-20.0), &cfg); // far ahead → "bold red" default
+        let content = format!("before {pace} after");
+        let painted = crate::ansi::paint_marked_segments(&content, Some("green"));
+        let after = painted.split("20%").nth(1).unwrap();
+        assert!(
+            after.contains("32m"),
+            "text after the pace segment must re-establish the outer (green) style: {painted:?}"
+        );
+    }
+
+    // ── format_eta() tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_eta_no_reset_returns_question_mark() {
+        assert_eq!(format_eta(30.0, None, 18000, now_epoch()), "?");
+    }
+
+    #[test]
+    fn test_eta_reset_in_past_returns_question_mark() {
+        let now = now_epoch();
+        assert_eq!(
+            format_eta(30.0, Some(now.saturating_sub(1)), 18000, now),
+            "?"
+        );
+    }
+
+    #[test]
+    fn test_eta_zero_usage_lasts_until_reset() {
+        let now = now_epoch();
+        assert_eq!(
+            format_eta(0.0, Some(now + 9000), 18000, now),
+            "lasts until reset"
+        );
+    }
+
+    #[test]
+    fn test_eta_projects_runs_out_before_reset() {
+        let now = now_epoch();
+        // 50% used after 10% of the window elapsed → consumption rate implies
+        // exhaustion long before the window resets.
+        let pace = format_eta(50.0, Some(now + 16200), 18000, now); // 1800s elapsed (10%)
+        assert!(
+            pace.starts_with("runs out in"),
+            "expected an exhaustion projection: {pace:?}"
+        );
+    }
+
+    #[test]
+    fn test_eta_low_rate_lasts_until_reset() {
+        let now = now_epoch();
+        // 5% used after half the window elapsed → won't hit 100% before reset.
+        let pace = format_eta(5.0, Some(now + 9000), 18000, now);
+        assert_eq!(pace, "lasts until reset");
     }
 
     // ── extra usage in format_output() tests ─────────────────────────────────
