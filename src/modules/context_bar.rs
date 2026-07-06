@@ -62,7 +62,8 @@ pub fn render(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
                 empty_style,
             );
         }
-        return Some(crate::ansi::apply_style(&bar_content, empty_style));
+        let content = format!("{}{bar_content}", symbol.unwrap_or(""));
+        return Some(crate::ansi::apply_style(&content, empty_style));
     }
 
     // Extract threshold variables FIRST (before format check)
@@ -89,10 +90,15 @@ pub fn render(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
         );
     }
 
-    // Default behavior — unchanged (AC5): threshold-style logic
+    // Default behavior (AC5): threshold-style logic. Prepend `symbol` here too —
+    // the documented default template is `[$symbol$value]($style)`, so the no-custom-
+    // format path must honor `symbol` the same as the format-string path above does,
+    // not just silently drop it (that was a real bug: `symbol` was extracted but only
+    // ever consumed by the `format=` and `is_empty` branches).
+    let content = format!("{}{bar_content}", symbol.unwrap_or(""));
 
     Some(crate::ansi::apply_style_with_threshold(
-        &bar_content,
+        &content,
         Some(used_pct),
         style,
         warn_threshold,
@@ -446,5 +452,44 @@ mod tests {
         let empty: usize = result.chars().filter(|&c| c == '░').count();
         assert_eq!(filled, 5, "expected 5 filled circles: {result:?}");
         assert_eq!(empty, 5, "expected 5 default empty chars: {result:?}");
+    }
+
+    #[test]
+    fn test_context_bar_symbol_prepended_without_custom_format() {
+        // Regression: `symbol` was documented as part of the default template
+        // (`[$symbol$value]($style)`) but the no-custom-`format` populated-data path
+        // dropped it silently — only the explicit `format=` path honored it.
+        let ctx = ctx_with_pct(50.0);
+        let cfg = CshipConfig {
+            context_bar: Some(ContextBarConfig {
+                symbol: Some("\u{f1c0} ".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = render(&ctx, &cfg).unwrap();
+        assert!(
+            result.starts_with("\u{f1c0} "),
+            "expected symbol prefix in populated-data path: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_context_bar_symbol_prepended_when_context_absent() {
+        // Same bug, empty-state branch: absent context_window also dropped `symbol`
+        // when no custom `format` was configured.
+        let ctx = Context::default(); // context_window is None
+        let cfg = CshipConfig {
+            context_bar: Some(ContextBarConfig {
+                symbol: Some("\u{f1c0} ".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = render(&ctx, &cfg).unwrap();
+        assert!(
+            result.starts_with("\u{f1c0} "),
+            "expected symbol prefix in empty-state path: {result:?}"
+        );
     }
 }
