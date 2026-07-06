@@ -40,6 +40,11 @@ pub struct ModelConfig {
     pub haiku_style: Option<String>,
     pub sonnet_style: Option<String>,
     pub opus_style: Option<String>,
+    pub fable_style: Option<String>,
+    pub haiku_symbol: Option<String>,
+    pub sonnet_symbol: Option<String>,
+    pub opus_symbol: Option<String>,
+    pub fable_symbol: Option<String>,
 }
 
 /// Configuration for `[cship.cost]` — convenience alias for total cost display.
@@ -280,6 +285,11 @@ pub struct EffortConfig {
     pub high_style: Option<String>,
     pub xhigh_style: Option<String>,
     pub max_style: Option<String>,
+    pub low_symbol: Option<String>,
+    pub medium_symbol: Option<String>,
+    pub high_symbol: Option<String>,
+    pub xhigh_symbol: Option<String>,
+    pub max_symbol: Option<String>,
 }
 
 /// Configuration for session identity modules (cwd, session_id, transcript_path, etc.).

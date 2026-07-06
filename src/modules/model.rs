@@ -1,3 +1,13 @@
+/// Lowercased `model.id` (fallback: `display_name`), used to detect model family
+/// for both per-family styles and per-family symbols.
+fn model_family_key(ctx: &crate::context::Context) -> String {
+    ctx.model
+        .as_ref()
+        .and_then(|m| m.id.as_deref().or(m.display_name.as_deref()))
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default()
+}
+
 /// Resolve the effective style for the current model, preferring per-family styles over the
 /// base `style`. Family is detected from `model.id` (fallback: `display_name`) via substring.
 fn resolve_model_style<'a>(
@@ -5,22 +15,42 @@ fn resolve_model_style<'a>(
     model_cfg: Option<&'a crate::config::ModelConfig>,
 ) -> Option<&'a str> {
     let cfg = model_cfg?;
-    let key = ctx
-        .model
-        .as_ref()
-        .and_then(|m| m.id.as_deref().or(m.display_name.as_deref()))
-        .map(|s| s.to_lowercase())
-        .unwrap_or_default();
+    let key = model_family_key(ctx);
     let family = if key.contains("haiku") {
         cfg.haiku_style.as_deref()
     } else if key.contains("sonnet") {
         cfg.sonnet_style.as_deref()
     } else if key.contains("opus") {
         cfg.opus_style.as_deref()
+    } else if key.contains("fable") {
+        cfg.fable_style.as_deref()
     } else {
         None
     };
     family.or(cfg.style.as_deref())
+}
+
+/// Resolve the effective symbol for the current model, preferring a per-family symbol
+/// (e.g. `fable_symbol`) over the base `symbol` — mirrors `resolve_model_style`, letting
+/// each model tier carry a distinct glyph (not just a distinct color).
+fn resolve_model_symbol<'a>(
+    ctx: &'a crate::context::Context,
+    model_cfg: Option<&'a crate::config::ModelConfig>,
+) -> Option<&'a str> {
+    let cfg = model_cfg?;
+    let key = model_family_key(ctx);
+    let family = if key.contains("haiku") {
+        cfg.haiku_symbol.as_deref()
+    } else if key.contains("sonnet") {
+        cfg.sonnet_symbol.as_deref()
+    } else if key.contains("opus") {
+        cfg.opus_symbol.as_deref()
+    } else if key.contains("fable") {
+        cfg.fable_symbol.as_deref()
+    } else {
+        None
+    };
+    family.or(cfg.symbol.as_deref())
 }
 
 /// Render the `[cship.model]` module.
@@ -46,7 +76,7 @@ pub fn render(ctx: &crate::context::Context, cfg: &crate::config::CshipConfig) -
         }
     };
 
-    let symbol = model_cfg.and_then(|m| m.symbol.as_deref());
+    let symbol = resolve_model_symbol(ctx, model_cfg);
     let style = resolve_model_style(ctx, model_cfg);
 
     // Format string takes priority if configured (AC1–4)
@@ -84,7 +114,7 @@ pub fn render_id(
             return None;
         }
     };
-    let symbol = model_cfg.and_then(|m| m.symbol.as_deref());
+    let symbol = resolve_model_symbol(ctx, model_cfg);
     let style = resolve_model_style(ctx, model_cfg);
 
     // Format string takes priority if configured (AC1–4)

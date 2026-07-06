@@ -28,6 +28,22 @@ fn resolve_effort_style<'a>(level: &str, cfg: Option<&'a EffortConfig>) -> Optio
     per_level.or(cfg.style.as_deref())
 }
 
+/// Resolve the effective symbol for the current effort level, preferring the matching
+/// per-level symbol over the base `symbol` — mirrors `resolve_effort_style`, letting each
+/// level carry a distinct glyph (e.g. no icon at low/medium, a bolt starting at high).
+fn resolve_effort_symbol<'a>(level: &str, cfg: Option<&'a EffortConfig>) -> Option<&'a str> {
+    let cfg = cfg?;
+    let per_level = match level.to_lowercase().as_str() {
+        "low" => cfg.low_symbol.as_deref(),
+        "medium" => cfg.medium_symbol.as_deref(),
+        "high" => cfg.high_symbol.as_deref(),
+        "xhigh" => cfg.xhigh_symbol.as_deref(),
+        "max" => cfg.max_symbol.as_deref(),
+        _ => None,
+    };
+    per_level.or(cfg.symbol.as_deref())
+}
+
 /// Renders `$cship.effort` — convenience alias for the effort level.
 pub fn render(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
     render_level(ctx, cfg)
@@ -54,7 +70,7 @@ pub fn render_level(ctx: &Context, cfg: &CshipConfig) -> Option<String> {
         }
     };
 
-    let symbol = effort_cfg.and_then(|e| e.symbol.as_deref());
+    let symbol = resolve_effort_symbol(level, effort_cfg);
     let style = resolve_effort_style(level, effort_cfg);
 
     // Format string takes priority if configured

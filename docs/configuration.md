@@ -86,10 +86,15 @@ Displays the active Claude model name.
 | `haiku_style` | `string` | — | Style applied when the key contains `"haiku"` (case-insensitive) |
 | `sonnet_style` | `string` | — | Style applied when the key contains `"sonnet"` (case-insensitive) |
 | `opus_style` | `string` | — | Style applied when the key contains `"opus"` (case-insensitive) |
+| `fable_style` | `string` | — | Style applied when the key contains `"fable"` (case-insensitive) |
+| `haiku_symbol` | `string` | — | Symbol used instead of `symbol` when the key contains `"haiku"` |
+| `sonnet_symbol` | `string` | — | Symbol used instead of `symbol` when the key contains `"sonnet"` |
+| `opus_symbol` | `string` | — | Symbol used instead of `symbol` when the key contains `"opus"` |
+| `fable_symbol` | `string` | — | Symbol used instead of `symbol` when the key contains `"fable"` |
 
 **Variables:** `$value` (display name, e.g. `Claude Sonnet 4.5`), `$symbol`, `$style`
 
-Per-family styles are matched case-insensitively against `model.id` (e.g. `claude-opus-4-7`). If `id` is absent, `display_name` is used as the key instead — so a display name like `"My Sonnet Setup"` will trigger `sonnet_style`. When no family style matches or is set, `style` is used as the fallback.
+Per-family styles and symbols are matched case-insensitively against `model.id` (e.g. `claude-opus-4-7`). If `id` is absent, `display_name` is used as the key instead — so a display name like `"My Sonnet Setup"` will trigger `sonnet_style`/`sonnet_symbol`. When no family style/symbol matches or is set, the base `style`/`symbol` is used as the fallback.
 
 ```toml
 [cship.model]
@@ -100,6 +105,13 @@ style  = "bold fg:#7aa2f7"
 haiku_style  = "green"
 sonnet_style = "cyan"
 opus_style   = "magenta"
+fable_style  = "bold fg:220"
+
+# Per-model symbols — e.g. graduated dot sizes by tier
+haiku_symbol  = "· "
+sonnet_symbol = "• "
+opus_symbol   = "● "
+fable_symbol  = "● "
 ```
 
 ---
@@ -343,18 +355,30 @@ Displays the current reasoning effort level (`low`, `medium`, `high`, `xhigh`, o
 | `high_style` | `string` | — | Style applied when the level is `high` |
 | `xhigh_style` | `string` | — | Style applied when the level is `xhigh` |
 | `max_style` | `string` | — | Style applied when the level is `max` |
+| `low_symbol` | `string` | — | Symbol used instead of `symbol` when the level is `low` |
+| `medium_symbol` | `string` | — | Symbol used instead of `symbol` when the level is `medium` |
+| `high_symbol` | `string` | — | Symbol used instead of `symbol` when the level is `high` |
+| `xhigh_symbol` | `string` | — | Symbol used instead of `symbol` when the level is `xhigh` |
+| `max_symbol` | `string` | — | Symbol used instead of `symbol` when the level is `max` |
 
 **Variables:** `$value` (effort level, e.g. `high`), `$symbol`, `$style`
 
-Per-level styles are matched case-insensitively against the effort level. When no per-level style matches or is set, `style` is used as the fallback.
+Per-level styles and symbols are matched case-insensitively against the effort level. When no per-level style/symbol matches or is set, the base `style`/`symbol` is used as the fallback.
 
 ```toml
 [cship.effort]
-symbol      = "⚡ "
-style       = "dim"
-high_style  = "yellow"
-xhigh_style = "bold yellow"
-max_style   = "bold red"
+style        = "dim"
+high_style   = "yellow"
+xhigh_style  = "bold yellow"
+max_style    = "bold red"
+
+# No icon at low/medium (the common baseline case) — a bolt only appears
+# once effort actually escalates, so it isn't visual noise on every render.
+low_symbol   = ""
+medium_symbol = ""
+high_symbol  = "⚡ "
+xhigh_symbol = "⚡ "
+max_symbol   = "⚡ "
 ```
 
 ---
